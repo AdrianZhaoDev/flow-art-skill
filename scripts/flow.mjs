@@ -1,15 +1,19 @@
 import {
-  readFile,
-  mkdir,
-  writeFile,
-  unlink,
-  link,
-  open,
-  stat,
-} from "node:fs/promises";
+  limitPattern,
+  gate,
+  pause,
+  paused,
+  unpause,
+  submit,
+} from "./quota.mjs";
+import { download, queued, fatal, dismiss } from "./download.mjs";
+export { download };
+import { report, states, atomic, validFile } from "./report.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readFile, mkdir, writeFile, unlink, stat } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 const hash = (x) =>
   createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -51,114 +55,69 @@ export function validate(c) {
     (typeof c.profileId !== "string" || !c.profileId.trim())
   )
     throw Error("Invalid profileId");
+  if (
+    c.category !== undefined &&
+    (typeof c.category !== "string" ||
+      !/^[a-z][a-z0-9_-]{0,47}$/.test(c.category))
+  )
+    throw Error("Invalid category");
+  if (
+    c.minIntervalSeconds !== undefined &&
+    (!Number.isInteger(c.minIntervalSeconds) ||
+      c.minIntervalSeconds < 1 ||
+      c.minIntervalSeconds > 120)
+  )
+    throw Error("minIntervalSeconds must be 1–120");
   return c;
 }
 const editor = '[contenteditable="true"][role="textbox"]';
 export async function inspect(p) {
-  return p.evaluate((editor) => {
-    const visible = (e) =>
-      e.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
-    const boxes = [...document.querySelectorAll(editor)].filter(visible);
-    const buttons = [...document.querySelectorAll("button")].filter(visible);
-    const models = buttons
-      .map((b) => b.innerText)
-      .filter((t) => /Nano Banana/i.test(t));
-    const submit = buttons.filter((b) =>
-      /^(开始生成|Generate|Start generation|Create)$/i.test(b.ariaLabel || ""),
-    );
-    const media = [
-      ...document.querySelectorAll("flow-image-tile img[data-media-id]"),
-    ];
-    return {
-      url: location.origin + location.pathname.replace(/\/$/, ""),
-      editor: boxes.length === 1,
-      draft: boxes[0]?.innerText.trim() || "",
-      model: models.length === 1 ? models[0] : "",
-      submit: submit.length === 1 ? submit[0].ariaLabel : null,
-      blocked: [
-        ...document.querySelectorAll('[role=dialog],iframe[src*="recaptcha"]'),
-      ].some(visible),
-      ids: [...new Set(media.map((i) => i.dataset.mediaId).filter(Boolean))],
-      ready: media
-        .filter((i) => i.complete && i.naturalWidth > 0)
-        .map((i) => i.dataset.mediaId),
-    };
-  }, editor);
+  return p.evaluate(
+    ({ editor, pattern }) => {
+      const visible = (e) =>
+        e.getClientRects().length &&
+        getComputedStyle(e).visibility !== "hidden";
+      const boxes = [...document.querySelectorAll(editor)].filter(visible);
+      const buttons = [...document.querySelectorAll("button")].filter(visible);
+      const models = buttons
+        .map((b) => b.innerText)
+        .filter((t) => /Nano Banana/i.test(t));
+      const submit = buttons.filter((b) =>
+        /^(开始生成|Generate|Start generation|Create)$/i.test(
+          b.ariaLabel || "",
+        ),
+      );
+      const media = [
+        ...document.querySelectorAll("flow-image-tile img[data-media-id]"),
+      ];
+      return {
+        url: location.origin + location.pathname.replace(/\/$/, ""),
+        limited: new RegExp(pattern, "i").test(
+          document.body.innerText.replace(boxes[0]?.innerText || "", ""),
+        ),
+        editor: boxes.length === 1,
+        draft: boxes[0]?.innerText.trim() || "",
+        model: models.length === 1 ? models[0] : "",
+        submit: submit.length === 1 ? submit[0].ariaLabel : null,
+        blocked: [
+          ...document.querySelectorAll(
+            '[role=dialog],iframe[src*="recaptcha"]',
+          ),
+        ].some(visible),
+        ids: [...new Set(media.map((i) => i.dataset.mediaId).filter(Boolean))],
+        ready: media
+          .filter((i) => i.complete && i.naturalWidth > 0)
+          .map((i) => i.dataset.mediaId),
+      };
+    },
+    { editor, pattern: limitPattern.source },
+  );
 }
 function check(s, c) {
   if (s.url !== c.project || s.blocked)
     throw Error("Wrong project or blocked. Inspect the current space.");
   if (!s.editor || !s.submit || !/[x×]\s*1\b/i.test(s.model))
     throw Error("Select Nano Banana x1 and check the editor");
-}
-export async function download(p, id, base) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw Error("Unsupported media ID");
-  const tile =
-    'css=flow-grid-tile-container:has(img[data-media-id="' + id + '"])';
-  await p.hover(tile);
-  await p.click(tile + ' button:has-text("more_vert")');
-  await p.waitForSelector('css=[role="menuitem"]');
-  const menu = await p.evaluate(() => {
-    const items = [...document.querySelectorAll("[role=menuitem]")].filter(
-      (x) => x.getClientRects().length && /下载|download/i.test(x.innerText),
-    );
-    if (items.length !== 1) return null;
-    return {
-      index: [...document.querySelectorAll("[role=menuitem]")].indexOf(
-        items[0],
-      ),
-      sub: items[0].getAttribute("aria-haspopup") === "menu",
-    };
-  });
-  if (!menu) throw Error("Review download menu");
-  const selector = 'css=[role="menuitem"] >> nth=' + menu.index;
-  if (menu.sub) await p.hover(selector);
-  const waiting = p.waitForEvent("download", { timeout: 30000 });
-  waiting.catch(() => {});
-  if (!menu.sub) await p.click(selector);
-  if (menu.sub)
-    await p.waitForFunction(
-      () =>
-        [...document.querySelectorAll("[role=menuitem]")].some(
-          (x) =>
-            x.getClientRects().length &&
-            /original|原始|原图|^1k\b/i.test(x.innerText.trim()),
-        ),
-      undefined,
-      { timeout: 5000 },
-    );
-  const size = await p.evaluate(() =>
-    [...document.querySelectorAll("[role=menuitem]")].findIndex(
-      (x) =>
-        x.getClientRects().length &&
-        /original|原始|原图|^1k\b/i.test(x.innerText.trim()),
-    ),
-  );
-  if (size >= 0) await p.click('css=[role="menuitem"] >> nth=' + size);
-  const file = await waiting;
-  const tmp = base + "-" + randomUUID() + ".part";
-  await file.saveAs(tmp);
-  const fd = await open(tmp, "r");
-  const b = Buffer.alloc(16);
-  try {
-    await fd.read(b);
-  } finally {
-    await fd.close();
-  }
-  const ext =
-    b.toString("hex", 0, 8) === "89504e470d0a1a0a"
-      ? "png"
-      : b.toString("hex", 0, 3) === "ffd8ff"
-        ? "jpg"
-        : b.toString("ascii", 0, 4) === "RIFF" &&
-            b.toString("ascii", 8, 12) === "WEBP"
-          ? "webp"
-          : null;
-  if (!ext) throw Error("Unexpected file type");
-  const path = base + "." + ext;
-  await link(tmp, path);
-  await unlink(tmp);
-  return path;
 }
 export async function runPage(
   p,
@@ -168,15 +127,22 @@ export async function runPage(
     observe = inspect,
     save = download,
     timeout = 180000,
+    downloadOnly = false,
+    retryMs = 1000,
+    profile = c.profileId,
+    intervalMs = (c.minIntervalSeconds ?? 15) * 1000,
   } = {},
 ) {
   validate(c);
   const dir = join(root, "batch-" + c.batch);
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  const group = gate(root, profile);
   const lock = join(root, "project-" + hash(c.project) + ".lock");
   await once(lock, { batch: c.batch, time: new Date().toISOString() });
   try {
     const manifest = join(dir, "manifest.json");
+    if (downloadOnly && !(await exists(manifest)))
+      throw Error("No existing batch to recover");
     if (!(await exists(manifest)))
       await once(manifest, {
         digest: hash([c.project, c.prompts, c.space, c.profileId]),
@@ -187,53 +153,89 @@ export async function runPage(
       hash([c.project, c.prompts, c.space, c.profileId])
     )
       throw Error("Batch changed");
-    const files = [];
+    const files = [],
+      pending = [];
+    async function result(state, more = {}) {
+      const output = { state, files, pending, ...more };
+      try {
+        output.summary = await report(dir, c);
+      } catch (e) {
+        output.reportError = e.code || "Report failed";
+      }
+      return output;
+    }
     for (const [i, prompt] of c.prompts.entries()) {
       const base = join(dir, String(i + 1).padStart(3, "0"));
       const submitted = base + ".submitted.json",
         generated = base + ".media.json",
         done = base + ".saved.json";
-      if (await exists(done)) {
-        const { file } = await read(done);
-        if (!(await exists(file)))
-          throw Error("Saved file missing. Check local folder");
-        files.push(file);
-        continue;
+      const replay = await exists(done);
+      if (replay) {
+        const saved = await read(done);
+        if (await validFile(saved)) {
+          files.push(saved.file);
+          continue;
+        }
+        if ((await exists(saved.file)) || !(await exists(generated))) {
+          pending.push({ item: i + 1, reasons: ["check_file"] });
+          continue;
+        }
       }
-      if (await exists(join(dir, "STOP"))) return { state: "stopped", files };
+      if (await exists(join(dir, "STOP"))) return result("stopped");
+      if (downloadOnly && !(await exists(generated))) continue;
       let s = await observe(p);
+      if (s.url === c.project && s.limited && !(await exists(generated))) {
+        await pause(group);
+        return result("quota_paused", { item: i + 1 });
+      }
       if (s.url !== c.project || s.blocked)
         throw Error("Check project and login");
       if (!(await exists(generated))) {
         if (!(await exists(submitted))) {
-          check(s, c);
-          if (s.draft) throw Error("Unsent draft present");
-          await p.waitForFunction(
-            () =>
-              document.readyState === "complete" &&
-              [...document.querySelectorAll("flow-image-tile img")].every(
-                (i) => i.complete,
-              ),
-            undefined,
-            { timeout: 15000 },
-          );
-          s = await observe(p);
-          check(s, c);
-          if (s.draft) throw Error("Unsent draft present");
-          await p.click("css=" + editor);
-          await p.keyboard.insertText(prompt.trim());
-          const ready = await observe(p);
-          check(ready, c);
-          if (ready.draft !== prompt.trim() || hash(ready.ids) !== hash(s.ids))
-            throw Error("Prompt or gallery changed");
-          // A crash after this marker must never cause an automatic second click.
-          await once(submitted, { before: s.ids });
-          await p.click('loc=role:button[name="' + ready.submit + '"]');
+          const halted = await submit(group, intervalMs, async () => {
+            if (await exists(join(dir, "STOP"))) return "stopped";
+            check(s, c);
+            if (s.draft) throw Error("Unsent draft present");
+            await p.waitForFunction(
+              () =>
+                document.readyState === "complete" &&
+                [...document.querySelectorAll("flow-image-tile img")].every(
+                  (i) => i.complete,
+                ),
+              undefined,
+              { timeout: 15000 },
+            );
+            s = await observe(p);
+            if (s.url === c.project && s.limited) {
+              await pause(group);
+              return "quota_paused";
+            }
+            check(s, c);
+            if (s.draft) throw Error("Unsent draft present");
+            await p.click("css=" + editor);
+            await p.keyboard.insertText(prompt.trim());
+            const ready = await observe(p);
+            if (ready.limited || (await paused(group))) {
+              if (ready.limited) await pause(group);
+              return "quota_paused";
+            }
+            check(ready, c);
+            if (
+              ready.draft !== prompt.trim() ||
+              hash(ready.ids) !== hash(s.ids)
+            )
+              throw Error("Prompt or gallery changed");
+            // A crash after this marker must never cause an automatic second click.
+            await once(submitted, { before: s.ids });
+            await p.click('loc=role:button[name="' + ready.submit + '"]');
+          });
+          if (halted) return result(halted, { item: i + 1 });
         }
         const { before } = await read(submitted);
         {
           await p.waitForFunction(
-            (previous) =>
+            ({ previous, pattern }) =>
+              new RegExp(pattern, "i").test(document.body.innerText) ||
               [
                 ...document.querySelectorAll(
                   "flow-image-tile img[data-media-id]",
@@ -247,10 +249,15 @@ export async function runPage(
               [...document.querySelectorAll("[role=dialog]")].some(
                 (e) => e.getClientRects().length,
               ),
-            before,
+            { previous: before, pattern: limitPattern.source },
             { timeout, polling: 1000 },
           );
           const next = await observe(p);
+          if (next.url === c.project && next.limited) {
+            await pause(group);
+            if (!next.ids.some((id) => !before.includes(id)) || next.blocked)
+              return result("quota_paused", { item: i + 1 });
+          }
           if (next.url !== c.project || next.blocked)
             throw Error("Review project");
           const fresh = next.ids.filter((id) => !before.includes(id));
@@ -260,22 +267,79 @@ export async function runPage(
           }
         }
         if (!(await exists(generated)))
-          return { state: "pending_review", item: i + 1, files };
+          return result("pending_review", { item: i + 1 });
       }
       const { id } = await read(generated);
-      const current = await observe(p);
-      if (
-        current.url !== c.project ||
-        current.blocked ||
-        !current.ids.includes(id)
-      )
-        throw Error("Result not visible in project");
-      const file = await save(p, id, base);
-      await once(done, { file });
-      files.push(file);
-      console.log("Saved", file);
+
+      const guard = async () => {
+        const current = await observe(p);
+        if (current.url === c.project && current.limited) await pause(group);
+        if (current.url !== c.project || current.blocked)
+          throw Object.assign(Error("Check project and login"), {
+            code: "FLOW_STOP",
+          });
+        if (!current.ids.includes(id))
+          throw Object.assign(Error("Result not visible in project"), {
+            code: "NOT_VISIBLE",
+          });
+      };
+      const reasons = [];
+      let record;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          record = await queued(root, async () => {
+            await guard();
+            try {
+              return await save(p, id, base, { guard, timeout: 45000 });
+            } catch (e) {
+              if (fatal(e)) throw e;
+              if (save === download) {
+                await guard();
+                await dismiss(p);
+              }
+              throw e;
+            }
+          });
+          break;
+        } catch (e) {
+          if (fatal(e)) throw e;
+          const reason = /timeout|timed out/i.test(e.message)
+            ? "timeout"
+            : /zero.sized|0x0/i.test(e.message)
+              ? "hidden_control"
+              : /image|decode/i.test(e.message)
+                ? "invalid_image"
+                : e.code || "download_error";
+          reasons.push(reason);
+          await atomic(
+            base + ".pending.json",
+            JSON.stringify({ attempts: attempt, reasons }),
+          );
+          if (["NOT_VISIBLE", "EEXIST"].includes(e.code) || attempt === 4)
+            break;
+          await sleep(retryMs * attempt);
+        }
+      }
+      if (!record) {
+        pending.push({ item: i + 1, reasons });
+        continue;
+      }
+      const info = typeof record === "string" ? { file: record } : record;
+      const saved = { ...info, attempts: reasons.length + 1, reasons };
+      if (replay) await atomic(done, JSON.stringify(saved));
+      else await once(done, saved);
+      if (await exists(base + ".pending.json"))
+        await unlink(base + ".pending.json");
+      files.push(info.file);
+      console.log("Saved", info.file);
     }
-    return { state: "complete", files };
+    return result(
+      pending.length
+        ? "partial"
+        : downloadOnly
+          ? "download_pass_complete"
+          : "complete",
+    );
   } finally {
     await unlink(lock);
   }
@@ -290,20 +354,20 @@ export async function flow(action, path) {
     return;
   }
   if (action === "status") {
-    const states = [];
-    for (let i = 1; i <= c.prompts.length; i++) {
-      const base = join(dir, String(i).padStart(3, "0"));
-      states.push(
-        (await exists(base + ".saved.json"))
-          ? "saved"
-          : (await exists(base + ".media.json"))
-            ? "download_pending"
-            : (await exists(base + ".submitted.json"))
-              ? "check_before_retry"
-              : "queued",
-      );
-    }
-    console.log({ dir, states, stop: await exists(join(dir, "STOP")) });
+    const rows = await states(dir, c);
+    console.log({
+      dir,
+      states: rows.map((x) => x.state),
+      stop: await exists(join(dir, "STOP")),
+      pending: rows.filter((r) => r.state === "download_pending"),
+    });
+    return;
+  }
+  if (action === "report") {
+    const manifest = await read(join(dir, "manifest.json"));
+    if (manifest.digest !== hash([c.project, c.prompts, c.space, c.profileId]))
+      throw Error("Batch changed");
+    console.log(await report(dir, c));
     return;
   }
   const task =
@@ -313,23 +377,34 @@ export async function flow(action, path) {
           c.profileId ? { profileId: c.profileId } : {},
         )
       : await useTaskSpace(c.space);
-  if (
-    c.profileId &&
-    !(await listTaskSpaces()).some(
-      (s) => s.name === c.space && s.profileId === c.profileId,
-    )
-  )
+  const profile = (await listTaskSpaces()).find(
+    (s) => s.name === c.space,
+  )?.profileId;
+  if (c.profileId && profile !== c.profileId)
     throw Error("Verify profile in ego lite");
+  const group = gate(join(homedir(), "FlowArt"), profile);
   if (action === "finish") {
     await task.finish({ keep: [] });
     return;
   }
   const p = task.page("p1");
   if (action === "open") await p.goto(c.project);
+  if (action === "unpause") {
+    const s = await inspect(p);
+    check(s, c);
+    if (s.limited || s.draft)
+      throw Error("Resolve limit notice or draft first");
+    await unpause(group);
+    console.log({ paused: false });
+    return;
+  }
   if (action === "open" || action === "check") {
     const s = await inspect(p);
+    if (s.url === c.project && s.limited) await pause(group);
     console.log({
       project: s.url === c.project,
+      limited: s.limited,
+      paused: !!(await paused(group)),
       editor: s.editor,
       model: s.model,
       blocked: s.blocked,
@@ -342,7 +417,12 @@ export async function flow(action, path) {
     await task.handOff();
     return;
   }
-  if (action !== "run" || c.approvedCount !== c.prompts.length)
+  if (
+    action !== "recover" &&
+    (action !== "run" || c.approvedCount !== c.prompts.length)
+  )
     throw Error("Check user authorization and approvedCount");
-  console.log(await runPage(p, c));
+  console.log(
+    await runPage(p, c, { downloadOnly: action === "recover", profile }),
+  );
 }

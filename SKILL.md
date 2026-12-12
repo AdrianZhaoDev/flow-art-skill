@@ -27,8 +27,25 @@ ego-browser nodejs -e "const m=await import('file:///C:/Skills/flow-art/scripts/
 - open 创建 Space，进入已有项目。若已使用同名 Space 选好项目，跳过 open。
 - check 检查项目、设置和草稿。等待页面载入后再检查。要求 project、editor 为 true，blocked、draft 为 false，Nano Banana 为 x1。按实际页面选择比例、模型和数量，不更改用户没有授权的付费选项。
 - run 顺序生成并下载，给进程足够时间。每张图最多等 180 秒出现。只在明确授权时调用。
-- status 查询本地进度。stop 写入停止标记，当前项结束后停止。用户明确要求恢复时移除该批次的 STOP 文件。
+- recover 只补下载。必须使用原清单、原项目和原 Space 名称。只处理已有媒体记录的项，跳过未提交或提交状态不确定的项，不要求新的生成授权。若原 Space 已关闭，可用 open 打开同名新空间并进入原项目，先 check 验证；若用户仍控制原空间则等待交回。
+- report 仅按已有记录重建 summary.json、overview.svg 和分类副本，不操作网页。清单中可用 category 指定分类名，格式与 batch 相同。默认按批次分类。对旧版记录，保留与预览同目录的原图。
+- status 查询本地进度。
+- stop 写入停止标记，当前项结束后停止。用户明确要求恢复时移除该批次的 STOP 文件。
 - handoff 交给用户。用户接管时停止。仅在目标成功完成后另起一轮 finish，保留用户自己的页面。出错时保留现场。
+
+## 多账号与用量限制
+
+用户明确要求多个账号时，先执行 help("profiles")，按用户选择将各个配置的实际 profileId 写入各自清单。每个配置独立登录，不能把 Space 名当作 profileId。首次登录由用户在 ego lite 内完成。沿用原批次的项目地址、Space 名和 profileId，禁止因限额自动切号、换模型或重发。
+
+同一 Profile 的新提交默认间隔 15 秒，minIntervalSeconds 可设置为 1–120 的整数。check 返回 limited（页面提示）和 paused（本地暂停）。遇到 quota_paused 停止该 Profile 的新提交，按 status 核对，必要时仅用 recover。限额提示可能表示每日额度耗尽或临时限流，不能仅凭提示判断原因。页面恢复、用户确认后才能用 unpause 解除该 Profile 的本地暂停；此操作不会恢复账号额度，也不触发生图。对已经点击过的失败项，先核对项目，未经明确确认不要重发。若显示验证或用户接管，停止自动操作。
+
+## 下载规则
+
+各个项目可并行生成，使用同一个用户目录的脚本会自动排队下载。不要在脚本外同时手动补下载。优先按媒体 ID 右键点击原图，菜单失效才改用悬浮按钮。下载事件等待 45 秒，普通下载失败最多额外尝试 3 次。每次重试先核对项目和目标图片。不要为了下载失败重发提示词。
+
+批次结果为 partial 时，查看 pending 和 status。若图片滚出图库，先在原项目定位该媒体 ID。优先执行 recover，随后检查 status。check_file 表示文件缺失或校验不一致，缺失且有媒体 ID 时可补下载，不覆盖已修改的文件。download_pass_complete 仅表示补下载流程结束，不代表未提交的提示词已运行。确认未完成项并取得对应授权后才运行 run。遇到 reportError 或 archiveConflict 分别核查输出目录权限或同名副本。
+
+队列保存在主目录 FlowArt/.download-queue。若等待超过 10 分钟，先排查 active.lock 指向的票据和其他 .ticket 文件。ego 的不同回合可能共用进程，不能只凭 PID 或时间删除。仅在确认相关任务全部结束后处理对应残留锁。
 
 ## 恢复
 

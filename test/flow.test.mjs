@@ -38,6 +38,8 @@ async function setup(t) {
   const opts = {
     root,
     timeout: 1,
+    retryMs: 0,
+    intervalMs: 0,
     observe: async () => structuredClone(state),
     save: async (p, id, base) => {
       await writeFile(base + ".png", id);
@@ -80,20 +82,6 @@ test("wrong project, x2, draft and blocked page never submit", async (t) => {
     assert.equal(count(), 0);
   }
 });
-test("failed download resumes without new generation", async (t) => {
-  const { p, opts, count } = await setup(t);
-  await assert.rejects(
-    runPage(p, c, {
-      ...opts,
-      save: async () => {
-        throw Error("interrupted");
-      },
-    }),
-  );
-  assert.equal(count(), 1);
-  await runPage(p, c, opts);
-  assert.equal(count(), 2);
-});
 test("uncertain submit never retries click", async (t) => {
   const { p, opts } = await setup(t);
   let n = 0;
@@ -115,18 +103,254 @@ test("STOP prevents a new submission", async (t) => {
   assert.equal((await runPage(p, c, opts)).state, "stopped");
   assert.equal(count(), 0);
 });
-test("download handler saves only recognized image headers", async (t) => {
+
+test("3 projects × 5 items, 4 initial failures, one active download, no resubmission", async (t) => {
+  const failed = new Set();
+  const jobs = await Promise.all([setup(t), setup(t), setup(t)]);
+  let active = 0,
+    peak = 0,
+    tries = 0;
+  const results = await Promise.all(
+    jobs.map(({ p, opts }, i) =>
+      runPage(
+        p,
+        {
+          ...c,
+          batch: "art" + i,
+          space: "s" + i,
+          project: c.project + i,
+          prompts: ["a", "b", "c", "d", "e"],
+        },
+        {
+          ...opts,
+          root: jobs[0].opts.root,
+          observe: async () => ({
+            ...(await opts.observe()),
+            url: c.project + i,
+          }),
+          save: async (...args) => {
+            peak = Math.max(peak, ++active);
+            try {
+              await new Promise((r) => setTimeout(r, 8));
+              tries++;
+              if (failed.size < 4 && !failed.has(args[2])) {
+                failed.add(args[2]);
+                throw Error("download timed out");
+              }
+              return await opts.save(...args);
+            } finally {
+              active--;
+            }
+          },
+        },
+      ),
+    ),
+  );
+  assert.equal(peak, 1);
+  assert.equal(tries, 19);
+  assert.deepEqual(
+    results.map((r) => r.summary.saved),
+    [5, 5, 5],
+  );
+  assert.deepEqual(
+    jobs.map((j) => j.count()),
+    [5, 5, 5],
+  );
+});
+test("permanent failure leaves a gap, next image completes, recover only fills the gap", async (t) => {
+  const { p, opts, count } = await setup(t);
+  let attempts = 0;
+  const r = await runPage(p, c, {
+    ...opts,
+    save: async (...args) => {
+      if (args[1] === "new1") {
+        attempts++;
+        throw Error("hidden");
+      }
+      return opts.save(...args);
+    },
+  });
+  assert.equal(attempts, 4);
+  assert.equal(count(), 2);
+  assert.equal(r.state, "partial");
+  assert.equal(r.summary.saved, 1);
+  assert.equal(r.pending[0].item, 1);
+  const recovered = await runPage(p, c, { ...opts, downloadOnly: true });
+  assert.equal(recovered.summary.saved, 2);
+  assert.equal(count(), 2);
+  assert.equal(
+    await readFile(join(recovered.summary.archive, "001.png"), "utf8"),
+    "new1",
+  );
+  assert.match(await readFile(recovered.summary.preview, "utf8"), /002/);
+});
+test("recover never submits queued prompts, user takeover stops all retries", async (t) => {
+  const { p, opts, count } = await setup(t);
+  await assert.rejects(
+    runPage(p, c, { ...opts, downloadOnly: true }),
+    /No existing/,
+  );
+  assert.equal(count(), 0);
+  let attempts = 0;
+  await assert.rejects(
+    runPage(p, c, {
+      ...opts,
+      save: async () => {
+        attempts++;
+        throw Error("EGO_TASK_SPACE_USER_IN_CONTROL");
+      },
+    }),
+    /CONTROL/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(count(), 1);
+});
+test("right click first, fallback on hidden controls, check image trailer and decoded dimensions", async (t) => {
   const { p, opts } = await setup(t);
-  let bytes = Buffer.from("89504e470d0a1a0a00000000", "hex");
+  let bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let width = 512;
+  const calls = [];
   Object.assign(p, {
-    hover: async () => {},
+    hover: async () => calls.push("hover"),
     waitForSelector: async () => {},
-    click: async () => {},
-    evaluate: async () => ({ index: 0 }),
-    waitForEvent: async () => ({ saveAs: (path) => writeFile(path, bytes) }),
+    click: async (sel, opt) => {
+      calls.push(opt?.button || "left");
+      if (opt?.button === "right") throw Error("hidden");
+    },
+    evaluate: async (fn, arg) =>
+      arg
+        ? { width, height: 512, thumb: "YWJj" }
+        : fn.toString().includes("aria-haspopup")
+          ? { index: 0, sub: false }
+          : false,
+    waitForEvent: async (name, opt) => {
+      assert.equal(opt.timeout, 45000);
+      return { saveAs: (path) => writeFile(path, bytes) };
+    },
   });
   const base = join(opts.root, "result");
-  assert.equal(await download(p, "media", base), base + ".png");
-  bytes = Buffer.from("error");
-  await assert.rejects(download(p, "media", base), /Unexpected/);
+  const saved = await download(p, "media", base);
+  assert.equal(saved.width, 512);
+  assert.equal(saved.ext, "png");
+  assert.deepEqual(calls, ["right", "hover", "left", "left"]);
+  width = 0;
+  await assert.rejects(download(p, "media", base), /resolution/);
+  bytes = bytes.subarray(0, -2);
+  await assert.rejects(download(p, "media", base), /incomplete/);
+});
+test("legacy saved markers remain valid without touching the page", async (t) => {
+  const { p, opts, count } = await setup(t);
+  await runPage(p, c, opts);
+  const dir = join(opts.root, "batch-ocean");
+  for (const name of ["001", "002"])
+    await writeFile(
+      join(dir, name + ".saved.json"),
+      JSON.stringify({ file: join(dir, name + ".png") }),
+    );
+  const result = await runPage(p, c, {
+    ...opts,
+    observe: async () => {
+      throw Error("unexpected browser access");
+    },
+  });
+  assert.equal(result.summary.saved, 2);
+  assert.equal(count(), 2);
+});
+test("missing file recovery never overwrites a modified file", async (t) => {
+  const { p, opts, count } = await setup(t);
+  const r = await runPage(p, c, opts);
+  await rm(r.files[0]);
+  await writeFile(r.files[1], "");
+  const check = await runPage(p, c, { ...opts, downloadOnly: true });
+  assert.equal(count(), 2);
+  assert.equal(check.state, "partial");
+  assert.equal(check.summary.saved, 1);
+  assert.equal(await readFile(r.files[1], "utf8"), "");
+  assert.equal(await readFile(r.files[0], "utf8"), "new1");
+});
+test("queue excludes downloads across separate Node processes", async (t) => {
+  const { opts } = await setup(t);
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const script = [
+    "import {queued} from " +
+      JSON.stringify(new URL("../scripts/download.mjs", import.meta.url).href),
+    'import {writeFile,unlink} from "node:fs/promises"',
+    "const root=process.argv[1]",
+    'await queued(root,async()=>{const file=root+"/exclusive";await writeFile(file,"",{flag:"wx"});await new Promise(resolve=>setTimeout(resolve,200));await unlink(file)})',
+  ].join(";");
+  await Promise.all(
+    [0, 1, 2].map(() =>
+      promisify(execFile)(
+        process.execPath,
+        ["--input-type=module", "-e", script, opts.root],
+        { windowsHide: true },
+      ),
+    ),
+  );
+});
+
+test("Flow usage warning pauses this profile, not other profiles or recovery", async (t) => {
+  const { p, opts, state, count } = await setup(t);
+  const { limitPattern, gate, unpause } = await import("../scripts/quota.mjs");
+  assert.ok(
+    limitPattern.test(
+      "您已达到用量限额。请稍后重试，或升级以获享更高限额。本次生成不计费。",
+    ),
+  );
+  assert.ok(limitPattern.test("You've reached your usage limit"));
+  assert.ok(!limitPattern.test("生成将消耗 0 个点数"));
+  const batch = { ...c, profileId: "profile-a" };
+  const click = p.click;
+  p.click = async (sel) => {
+    if (sel.startsWith("loc=")) {
+      state.limited = true;
+      state.draft = "";
+    } else await click(sel);
+  };
+  const r = await runPage(p, batch, opts);
+  assert.equal(r.state, "quota_paused");
+  assert.deepEqual(
+    (
+      await readFile(
+        join(opts.root, "batch-ocean", "001.submitted.json"),
+        "utf8",
+      )
+    ).length > 0,
+    true,
+  );
+  state.limited = false;
+  p.click = click;
+  const other = { ...batch, batch: "second", space: "another" };
+  assert.equal((await runPage(p, other, opts)).state, "quota_paused");
+  assert.equal(count(), 0);
+  assert.equal(
+    (
+      await runPage(
+        p,
+        { ...other, batch: "third", profileId: "profile-b" },
+        opts,
+      )
+    ).state,
+    "complete",
+  );
+  assert.equal(count(), 2);
+  await unpause(gate(opts.root, "profile-a"));
+  assert.equal((await runPage(p, other, opts)).state, "complete");
+  assert.equal(count(), 4);
+});
+test("profile submission interval shared between jobs", async (t) => {
+  const { opts } = await setup(t);
+  const { gate, submit } = await import("../scripts/quota.mjs");
+  const group = gate(opts.root, "shared");
+  const times = [];
+  const record = async () => {
+    times.push(Date.now());
+  };
+  await submit(group, 100, record);
+  await submit(group, 100, record);
+  assert.ok(times[1] - times[0] >= 95);
 });

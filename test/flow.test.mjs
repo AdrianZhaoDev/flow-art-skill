@@ -354,3 +354,67 @@ test("profile submission interval shared between jobs", async (t) => {
   await submit(group, 100, record);
   assert.ok(times[1] - times[0] >= 95);
 });
+function poolSetup(a, b, mode) {
+  const accounts = ["a", "b"].map((profileId) => ({
+    profileId,
+    space: "art-" + profileId,
+    project: c.project + profileId,
+  }));
+  a.state.url = accounts[0].project;
+  b.state.url = accounts[1].project;
+  const batch = { ...c, ...accounts[0], pool: { accounts, mode } };
+  const opts = {
+    ...a.opts,
+    pageFor: async (x) => (x.profileId === "a" ? a.p : b.p),
+    observe: (p) => (p === a.p ? a : b).opts.observe(),
+  };
+  return { batch, opts };
+}
+test("pool switches before click and stops when exhausted", async (t) => {
+  const a = await setup(t),
+    b = await setup(t),
+    { batch, opts } = poolSetup(a, b);
+  a.state.limited = true;
+  assert.equal((await runPage(null, batch, opts)).state, "complete");
+  assert.deepEqual([a.count(), b.count()], [0, 2]);
+  b.state.limited = true;
+  assert.equal(
+    (await runPage(null, { ...batch, batch: "empty" }, opts)).state,
+    "quota_paused",
+  );
+});
+test("balanced cursor persists across batches and recovery uses original owner", async (t) => {
+  const a = await setup(t),
+    b = await setup(t),
+    { batch, opts } = poolSetup(a, b, "balanced");
+  batch.prompts = ["one"];
+  const r = await runPage(null, batch, opts);
+  await runPage(null, { ...batch, batch: "next" }, opts);
+  assert.deepEqual([a.count(), b.count()], [1, 1]);
+  await rm(r.files[0]);
+  await runPage(null, batch, {
+    ...opts,
+    downloadOnly: true,
+    save: async (p, ...args) => {
+      assert.equal(p, a.p);
+      return opts.save(p, ...args);
+    },
+  });
+  assert.equal(await readFile(r.files[0], "utf8"), "new1");
+  assert.deepEqual([a.count(), b.count()], [1, 1]);
+});
+test("rate limits and uncertain clicks never resubmit elsewhere", async (t) => {
+  for (const rate of [true, false]) {
+    const a = await setup(t),
+      b = await setup(t),
+      { batch, opts } = poolSetup(a, b);
+    if (rate) Object.assign(a.state, { limited: true, rate: true });
+    else
+      a.p.click = async (selector) => {
+        if (!selector.startsWith("css=")) a.state.limited = true;
+      };
+    for (let i = 0; i < 2; i++)
+      assert.equal((await runPage(null, batch, opts)).state, "quota_paused");
+    assert.equal(b.count(), 0);
+  }
+});

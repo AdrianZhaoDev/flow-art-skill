@@ -10,3 +10,6 @@ FlowArt/
 *.webp
 
 !docs/images/flow-spaces.png
+!docs/images/login.png
+!docs/images/accounts.png
+!docs/images/strategy.png

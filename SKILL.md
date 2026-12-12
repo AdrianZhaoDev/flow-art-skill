@@ -35,7 +35,11 @@ ego-browser nodejs -e "const m=await import('file:///C:/Skills/flow-art/scripts/
 
 ## 多账号与用量限制
 
-用户明确要求多个账号时，先执行 help("profiles")，按用户选择将各个配置的实际 profileId 写入各自清单。每个配置独立登录，不能把 Space 名当作 profileId。首次登录由用户在 ego lite 内完成。沿用原批次的项目地址、Space 名和 profileId，禁止因限额自动切号、换模型或重发。
+用户选择账号池时，先执行 help("profiles")，仅使用用户指定的独立 Profile。首次登录或验证由用户在 ego lite 内完成。每号选一个独立项目，使用不同 Space。用 Node.js 22+ 运行本技能 scripts/panel.mjs，打开输出的本机地址，优先引导用户点击「＋ 添加账号」，在 ego lite 登录并进入 Flow 首页后点击「我已登录，完成添加」。面板自动选择空闲配置或列出可选项，创建 Space、尝试新建项目并保存账号池到用户主目录 FlowArt/accounts.json。无需用户提供 ID 或复制项目地址。禁止保存密码、Cookie 或验证码。以后复用浏览器登录，无需重复配置。
+
+复制 examples/pool-batch.json，使用 pool 为 true 的清单，不填单号字段。open 会依次打开各项目或复用已有同名 Space，check 检查所有账号。逐个核对项目、登录、模型、比例和费用。需手动登录时使用 flow("handoff", path, 2) 等形式指定第几个账号，用户交回后再继续。open、check、finish 也可传第三个参数指定账号。只对本次任务创建的空间执行 finish。
+
+默认 failover 从首选账号开始，尚未提交的项遇到额度暂停会顺序切换。balanced 每次提交轮换，跨批次延续。策略在下次 run 生效。status 的 accounts 按项显示账号序号。保留账号顺序、Profile、Space 和项目以便恢复。recover 自动按原账号补下载。临时限流、验证、结果不明时停止，不自动重发。确认恢复后用 flow("unpause", path, 2) 逐个解除暂停。未选择账号池时沿用单账号清单，不自动换号。
 
 同一 Profile 的新提交默认间隔 15 秒，minIntervalSeconds 可设置为 1–120 的整数。check 返回 limited（页面提示）和 paused（本地暂停）。遇到 quota_paused 停止该 Profile 的新提交，按 status 核对，必要时仅用 recover。限额提示可能表示每日额度耗尽或临时限流，不能仅凭提示判断原因。页面恢复、用户确认后才能用 unpause 解除该 Profile 的本地暂停；此操作不会恢复账号额度，也不触发生图。对已经点击过的失败项，先核对项目，未经明确确认不要重发。若显示验证或用户接管，停止自动操作。
 

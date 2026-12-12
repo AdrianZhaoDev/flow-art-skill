@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Flow Art · 账号池</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f4f6f4;
+      color: #183930;
+      font:
+        15px/1.6 system-ui,
+        "Microsoft YaHei",
+        sans-serif;
+    }
+    main {
+      max-width: 990px;
+      margin: 6vh auto;
+      padding: 0 24px;
+    }
+    small {
+      color: #24715e;
+      letter-spacing: 2px;
+      font-weight: bold;
+    }
+    h1 {
+      font-size: 34px;
+      margin: 6px 0;
+    }
+    p,
+    footer {
+      color: #566963;
+    }
+    header,
+    nav,
+    .line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav {
+      background: #163e35;
+      color: white;
+      padding: 18px 22px;
+      border-radius: 16px;
+      margin: 24px 0;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      border: 1px solid #ccd8d3;
+      border-radius: 9px;
+      background: white;
+      color: inherit;
+      padding: 9px 14px;
+    }
+    select {
+      color: #183930;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      background: #e4f2e9;
+    }
+    button.primary {
+      background: #196950;
+      color: white;
+      border: 0;
+      padding: 11px 26px;
+    }
+    article {
+      background: white;
+      border: 1px solid #dce4df;
+      border-radius: 16px;
+      padding: 20px;
+      margin: 14px 0;
+    }
+    .fields {
+      display: grid;
+      grid-template-columns: 1fr 1fr 2.4fr;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    label {
+      font-size: 13px;
+      color: #526860;
+    }
+    input {
+      width: 100%;
+      display: block;
+      margin-top: 4px;
+      color: #153d32;
+    }
+    .line button {
+      border: none;
+      color: #92533b;
+      padding: 4px 8px;
+    }
+    span {
+      background: #eaf3ef;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    span.warn {
+      background: #fff0d9;
+      color: #8f5000;
+    }
+    footer {
+      font-size: 13px;
+      margin-top: 24px;
+    }
+    output {
+      color: #96511b;
+    }
+    @media (max-width: 750px) {
+      .fields {
+        grid-template-columns: 1fr;
+      }
+    }
+    summary {
+      cursor: pointer;
+      color: #566963;
+      font-size: 13px;
+      margin-top: 12px;
+    }
+    #wizard {
+      border: 1px solid #aacfc0;
+      background: #edf8f2;
+      border-radius: 16px;
+      padding: 20px;
+      margin: 18px 0;
+    }
+    #wizard button {
+      margin: 4px;
+    }
+    #hint {
+      margin: 6px 0 14px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+  <main>
+    <header>
+      <div>
+        <small>FLOW ART / LOCAL</small>
+        <h1>账号池</h1>
+      </div>
+      <button id="refresh">重新读取</button>
+    </header>
+    <p>
+      点击添加账号，在弹出的 ego lite 窗口登录
+      Google，再回来确认。每个账号只需设置一次。
+    </p>
+    <button type="button" class="primary" id="add">＋ 添加账号</button>
+    <div id="wizard" hidden role="status">
+      <strong id="step"></strong>
+      <p id="hint"></p>
+      <div id="actions"></div>
+    </div>
+    <nav>
+      <strong>调度策略</strong
+      ><select id="mode">
+        <option value="failover">优先使用 · 额度用尽后切换</option>
+        <option value="balanced">均衡使用 · 每张轮换</option></select
+      ><select aria-label="首选账号" id="preferred"></select>
+    </nav>
+    <form>
+      <section></section>
+      <header>
+        <button type="button" id="manual">手动配置</button
+        ><output role="status"></output
+        ><button class="primary">保存修改</button>
+      </header>
+    </form>
+    <footer>
+      暂停状态来自本机记录，剩余额度未知。保存后下次运行生效。均衡模式优先延续上次轮次。<br />批次未完成时请保留原账号、顺序和项目，以便补下载。请勿填写密码或
+      Cookie。
+    </footer>
+  </main>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      section = $("section"),
+      pref = $("#preferred"),
+      out = $("output");
+    function options(index) {
+      pref.replaceChildren(
+        ...Array.from(
+          section.children,
+          (_, i) => new Option("首选账号 " + (i + 1), i),
+        ),
+      );
+      pref.value = String(Math.max(0, index));
+      Array.from(section.children).forEach(
+        (el, i) =>
+          (el.querySelector("strong").textContent =
+            "账号 " +
+            (i + 1) +
+            (el.dataset.label ? " · " + el.dataset.label : "")),
+      );
+    }
+    function add(a = {}, flag, next = false, label = "") {
+      const el = document.createElement("article");
+      el.dataset.label = label;
+      el.innerHTML =
+        '<div class="line"><strong></strong><span></span><button type="button">移除</button></div><details><summary>高级设置</summary><div class="fields"><label>Profile ID<input required name="profileId" placeholder="浏览器配置 ID"></label><label>Space 名称<input required name="space" placeholder="art-01"></label><label>Flow 项目地址<input required type="url" name="project" placeholder="https://flow.google.com/project/…"></label></div></details>';
+      el.querySelector("details").open = !a.profileId;
+      for (const input of el.querySelectorAll("input"))
+        input.value = a[input.name] || "";
+      const tag = el.querySelector("span");
+      tag.textContent = flag
+        ? (flag.reason === "quota"
+            ? "额度暂停"
+            : flag.reason === "rate"
+              ? "临时限流"
+              : "已暂停") +
+          " · " +
+          new Date(flag.time).toLocaleString()
+        : next
+          ? "下次使用"
+          : a.profileId
+            ? "未暂停"
+            : "待配置";
+      if (flag) tag.className = "warn";
+      el.querySelector("button").onclick = () => {
+        const i = Array.from(section.children).indexOf(el),
+          n = +pref.value;
+        el.remove();
+        options(i === n ? 0 : n - Number(i < n));
+        dirty = true;
+        out.value = "尚未保存";
+      };
+      section.append(el);
+      options(+pref.value);
+    }
+    async function sync(save = false) {
+      try {
+        const accounts = Array.from(section.children, (el) =>
+          Object.fromEntries(
+            Array.from(el.querySelectorAll("input"), (x) => [
+              x.name,
+              x.value.trim(),
+            ]),
+          ),
+        );
+        const r = await fetch(
+          "pool",
+          save
+            ? {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  accounts,
+                  mode: $("#mode").value,
+                  preferred: +pref.value,
+                }),
+              }
+            : {},
+        );
+        if (!r.ok) throw Error((await r.text()) || "连接失败");
+        const { data, flags, next, waiting } = await r.json();
+        section.replaceChildren();
+        (data?.accounts || []).forEach((a, i) =>
+          add(a, flags[i], next === i, data.labels?.[a.profileId]),
+        );
+        $("#mode").value = data?.mode || "failover";
+        options(data?.preferred || 0);
+        dirty = false;
+        out.value = save ? "已保存" : "";
+        if (waiting) show({ waiting: true });
+      } catch (e) {
+        out.value = e.message;
+      }
+    }
+    let dirty = false,
+      lastAction = "start";
+    function show(state) {
+      const wizard = $("#wizard"),
+        actions = $("#actions");
+      wizard.hidden = false;
+      actions.replaceChildren();
+      const button = (label, action, id) => {
+        const el = document.createElement("button");
+        el.textContent = label;
+        el.type = "button";
+        if (action === "complete") el.className = "primary";
+        el.onclick = () => setup(action, id);
+        actions.append(el);
+      };
+      const message = (title, text) => {
+        $("#step").textContent = title;
+        $("#hint").textContent = text;
+      };
+      if (state.loading) {
+        message("请稍候", state.loading);
+        return;
+      }
+      if (state.saved) {
+        message(
+          "账号已添加并保存",
+          "可以继续添加下一个账号，或直接使用账号池。",
+        );
+        return;
+      }
+      if (state.error) {
+        message("还差一步", state.error);
+        button("重试", lastAction);
+      } else if (state.choices) {
+        if (state.choices.length) {
+          message(
+            "选择一个浏览器配置",
+            "选择要登录的独立配置，每个配置只登录一个 Google 账号。",
+          );
+          for (const p of state.choices) button(p.name, "start", p.id);
+        } else {
+          message(
+            "需要一个新的浏览器配置",
+            "请在 ego lite 的个人资料管理里新建一个独立配置（Profile），然后回来刷新。无需填写编号。",
+          );
+          button("已新建，刷新列表", "start");
+        }
+      } else {
+        message(
+          "请在 ego lite 里完成登录",
+          state.manual
+            ? "请在刚才的 Flow 窗口点击“新建项目”，等到出现提示词输入框，再回来确认。"
+            : "登录 Google 并进入 Flow 首页。点击下方确认后，将自动创建项目并保存。如果已打开项目，将使用当前项目。",
+        );
+        button("我已登录，完成添加", "complete");
+      }
+      button("取消", "cancel");
+    }
+    async function setup(action, id) {
+      if (dirty && ["start", "complete"].includes(action)) {
+        out.value = "请先保存修改，或点重新读取放弃修改";
+        return;
+      }
+      lastAction = action;
+      show({
+        loading:
+          action === "complete" ? "正在确认项目并保存…" : "正在连接 ego lite…",
+      });
+      const controls = [
+        ...document.querySelectorAll("main button,main input,main select"),
+      ];
+      controls.forEach((el) => (el.disabled = true));
+      try {
+        const r = await fetch("setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, id }),
+        });
+        if (!r.ok) throw Error(await r.text());
+        const state = await r.json();
+        if (action === "cancel") {
+          $("#wizard").hidden = true;
+          return;
+        }
+        if (state.saved) await sync();
+        show(state);
+      } catch (e) {
+        show({ error: e.message });
+      } finally {
+        controls.forEach((el) => (el.disabled = false));
+      }
+    }
+    $("#add").onclick = () => setup("start");
+    $("#manual").onclick = () => {
+      add();
+      dirty = true;
+      out.value = "尚未保存";
+    };
+    $("#refresh").onclick = () => sync();
+    $("form").onsubmit = (e) => {
+      e.preventDefault();
+      sync(true);
+    };
+    $("main").oninput = () => {
+      dirty = true;
+      out.value = "尚未保存";
+    };
+    sync();
+  </script>
+</html>

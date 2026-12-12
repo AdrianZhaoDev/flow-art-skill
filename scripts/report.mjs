@@ -43,16 +43,15 @@ export async function states(dir, c) {
     const saved = await json(base + ".saved.json");
     const pending = await json(base + ".pending.json");
     const row = { n };
+    const submission = await json(base + ".submitted.json");
+    if (Number.isInteger(submission?.slot)) row.account = submission.slot + 1;
     if (saved) {
       row.state = (await validFile(saved)) ? "saved" : "check_file";
       Object.assign(row, saved);
     } else if (await json(base + ".media.json")) {
       row.state = "download_pending";
       if (pending) Object.assign(row, pending);
-    } else
-      row.state = (await json(base + ".submitted.json"))
-        ? "check_before_retry"
-        : "queued";
+    } else row.state = submission ? "check_before_retry" : "queued";
     rows.push(row);
   }
   return rows;

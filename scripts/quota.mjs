@@ -5,8 +5,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { queued } from "./download.mjs";
 import { atomic, json } from "./report.mjs";
 
+export const ratePattern =
+  /请求过于频繁|生成过于频繁|too many requests|rate limit exceeded|try again in a few|操作频繁/i;
 export const limitPattern =
-  /已达到(?:了)?(?:用量|使用|每日|今天的|图片生成|生成次数|配额)(?:限制|限额|上限)?|已用完.{0,12}(?:额度|限额|次数)|请求过于频繁|生成过于频繁|too many requests|(?:reached|hit|exceeded).{0,45}(?:usage limit|daily limit|generation limit|quota)|rate limit exceeded|quota exhausted/i;
+  /额度已用完|配额已耗尽|out of (?:AI )?credits|insufficient (?:AI )?credits|已达到(?:了)?(?:用量|使用|每日|今天的|图片生成|生成次数|配额)(?:限制|限额|上限)?|已用完.{0,12}(?:额度|限额|次数)|请求过于频繁|生成过于频繁|too many requests|(?:reached|hit|exceeded).{0,45}(?:usage limit|daily limit|generation limit|quota)|rate limit exceeded|quota exhausted/i;
 
 export function gate(root, profile) {
   const group = createHash("sha256")
@@ -14,11 +16,11 @@ export function gate(root, profile) {
     .digest("hex");
   return join(root, ".submission", group);
 }
-export async function pause(dir) {
+export async function pause(dir, reason = "quota") {
   await mkdir(dir, { recursive: true });
   await atomic(
     join(dir, "paused.json"),
-    JSON.stringify({ reason: "flow_limit", time: new Date().toISOString() }),
+    JSON.stringify({ reason, time: new Date().toISOString() }),
   );
 }
 export async function unpause(dir) {

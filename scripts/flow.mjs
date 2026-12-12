@@ -1,3 +1,13 @@
+import { loadPool, validatePool, identity, choose, advance } from "./pool.mjs";
+import { ratePattern } from "./quota.mjs";
+const digest = (c) =>
+  hash(
+    c.pool
+      ? [identity(c.pool.accounts), c.prompts]
+      : [c.project, c.prompts, c.space, c.profileId],
+  );
+const mark = (group, s) =>
+  pause(group, s.rate ? "rate" : s.blocked ? "review" : "quota");
 import {
   limitPattern,
   gate,
@@ -30,12 +40,16 @@ async function exists(file) {
     return false;
   }
 }
-export function validate(c) {
+function validateBatch(c) {
   if (
     !/^[a-z][a-z0-9_-]{0,47}$/.test(c.batch || "") ||
     typeof c.batch !== "string"
   )
     throw Error("Invalid batch");
+}
+export function validate(c) {
+  validateBatch(c);
+  if (c.pool) validatePool(c.pool);
   if (
     !/^https:\/\/flow\.google\.com\/project\/[A-Za-z0-9_-]+$/.test(c.project) ||
     typeof c.project !== "string"
@@ -73,7 +87,7 @@ export function validate(c) {
 const editor = '[contenteditable="true"][role="textbox"]';
 export async function inspect(p) {
   return p.evaluate(
-    ({ editor, pattern }) => {
+    ({ editor, pattern, rate }) => {
       const visible = (e) =>
         e.getClientRects().length &&
         getComputedStyle(e).visibility !== "hidden";
@@ -92,6 +106,9 @@ export async function inspect(p) {
       ];
       return {
         url: location.origin + location.pathname.replace(/\/$/, ""),
+        rate: new RegExp(rate, "i").test(
+          document.body.innerText.replace(boxes[0]?.innerText || "", ""),
+        ),
         limited: new RegExp(pattern, "i").test(
           document.body.innerText.replace(boxes[0]?.innerText || "", ""),
         ),
@@ -110,7 +127,7 @@ export async function inspect(p) {
           .map((i) => i.dataset.mediaId),
       };
     },
-    { editor, pattern: limitPattern.source },
+    { editor, rate: ratePattern.source, pattern: limitPattern.source },
   );
 }
 function check(s, c) {
@@ -130,28 +147,31 @@ export async function runPage(
     downloadOnly = false,
     retryMs = 1000,
     profile = c.profileId,
+    pageFor,
     intervalMs = (c.minIntervalSeconds ?? 15) * 1000,
   } = {},
 ) {
   validate(c);
   const dir = join(root, "batch-" + c.batch);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const group = gate(root, profile);
-  const lock = join(root, "project-" + hash(c.project) + ".lock");
-  await once(lock, { batch: c.batch, time: new Date().toISOString() });
+  const batch = c,
+    pool = c.pool,
+    locks = [];
   try {
+    for (const account of pool?.accounts ?? [c]) {
+      const lock = join(root, "project-" + hash(account.project) + ".lock");
+      await once(lock, { batch: c.batch, time: new Date().toISOString() });
+      locks.push(lock);
+    }
     const manifest = join(dir, "manifest.json");
     if (downloadOnly && !(await exists(manifest)))
       throw Error("No existing batch to recover");
     if (!(await exists(manifest)))
       await once(manifest, {
-        digest: hash([c.project, c.prompts, c.space, c.profileId]),
+        digest: digest(c),
         count: c.prompts.length,
       });
-    if (
-      (await read(manifest)).digest !==
-      hash([c.project, c.prompts, c.space, c.profileId])
-    )
+    if ((await read(manifest)).digest !== digest(c))
       throw Error("Batch changed");
     const files = [],
       pending = [];
@@ -164,7 +184,10 @@ export async function runPage(
       }
       return output;
     }
-    for (const [i, prompt] of c.prompts.entries()) {
+    const skip = new Set();
+    for (let i = 0; i < batch.prompts.length; i++) {
+      const prompt = batch.prompts[i],
+        c = { ...batch };
       const base = join(dir, String(i + 1).padStart(3, "0"));
       const submitted = base + ".submitted.json",
         generated = base + ".media.json",
@@ -183,9 +206,38 @@ export async function runPage(
       }
       if (await exists(join(dir, "STOP"))) return result("stopped");
       if (downloadOnly && !(await exists(generated))) continue;
+      let slot;
+      if (pool) {
+        if (await exists(submitted)) slot = (await read(submitted)).slot;
+        else if (await exists(generated))
+          throw Error("Missing submission owner");
+        else {
+          slot = await choose(root, pool, skip);
+          if (slot === -1) return result("quota_paused", { item: i + 1 });
+        }
+        if (!Number.isInteger(slot) || !pool.accounts[slot])
+          throw Error("Unknown submission owner");
+        Object.assign(c, pool.accounts[slot]);
+        p = await pageFor(c);
+      }
+      const group = gate(root, pool ? c.profileId : profile);
+      const retryAccount = async () => {
+        if (
+          !pool ||
+          (await exists(submitted)) ||
+          (await paused(group))?.reason !== "quota"
+        )
+          return false;
+        skip.add(slot);
+        return true;
+      };
       let s = await observe(p);
       if (s.url === c.project && s.limited && !(await exists(generated))) {
-        await pause(group);
+        await mark(group, s);
+        if (!s.blocked && (await retryAccount())) {
+          i--;
+          continue;
+        }
         return result("quota_paused", { item: i + 1 });
       }
       if (s.url !== c.project || s.blocked)
@@ -207,7 +259,8 @@ export async function runPage(
             );
             s = await observe(p);
             if (s.url === c.project && s.limited) {
-              await pause(group);
+              await mark(group, s);
+              if (s.blocked) throw Error("Check project and login");
               return "quota_paused";
             }
             check(s, c);
@@ -216,7 +269,9 @@ export async function runPage(
             await p.keyboard.insertText(prompt.trim());
             const ready = await observe(p);
             if (ready.limited || (await paused(group))) {
-              if (ready.limited) await pause(group);
+              if (ready.url !== c.project || ready.blocked)
+                throw Error("Check project and login");
+              if (ready.limited) await mark(group, ready);
               return "quota_paused";
             }
             check(ready, c);
@@ -226,9 +281,14 @@ export async function runPage(
             )
               throw Error("Prompt or gallery changed");
             // A crash after this marker must never cause an automatic second click.
-            await once(submitted, { before: s.ids });
+            await once(submitted, { before: s.ids, slot });
             await p.click('loc=role:button[name="' + ready.submit + '"]');
           });
+          if (halted === "quota_paused" && (await retryAccount())) {
+            i--;
+            continue;
+          }
+          if (!halted && pool) await advance(root, pool, slot);
           if (halted) return result(halted, { item: i + 1 });
         }
         const { before } = await read(submitted);
@@ -254,7 +314,7 @@ export async function runPage(
           );
           const next = await observe(p);
           if (next.url === c.project && next.limited) {
-            await pause(group);
+            await mark(group, next);
             if (!next.ids.some((id) => !before.includes(id)) || next.blocked)
               return result("quota_paused", { item: i + 1 });
           }
@@ -273,7 +333,8 @@ export async function runPage(
 
       const guard = async () => {
         const current = await observe(p);
-        if (current.url === c.project && current.limited) await pause(group);
+        if (current.url === c.project && current.limited)
+          await mark(group, current);
         if (current.url !== c.project || current.blocked)
           throw Object.assign(Error("Check project and login"), {
             code: "FLOW_STOP",
@@ -341,23 +402,47 @@ export async function runPage(
           : "complete",
     );
   } finally {
-    await unlink(lock);
+    await Promise.all(locks.map((lock) => unlink(lock)));
   }
 }
-export async function flow(action, path) {
+async function connect(c, open) {
+  const existing = (await listTaskSpaces()).find((s) => s.name === c.space);
+  if (existing && c.profileId && existing.profileId !== c.profileId)
+    throw Error("Verify profile in ego lite");
+  const create = open && !existing;
+  const task = create
+    ? await createTaskSpace(
+        c.space,
+        c.profileId ? { profileId: c.profileId } : {},
+      )
+    : await useTaskSpace(c.space);
+  const profile = (await listTaskSpaces()).find(
+    (s) => s.name === c.space,
+  )?.profileId;
+  if (c.profileId && profile !== c.profileId)
+    throw Error("Verify profile in ego lite");
+  if (create) await task.page("p1").goto(c.project);
+  return { task, profile };
+}
+export async function flow(action, path, number) {
   if (!isAbsolute(path)) throw Error("Absolute JSON path required");
-  const c = validate(await read(path));
-  const dir = join(homedir(), "FlowArt", "batch-" + c.batch);
+  const raw = await read(path);
+  validateBatch(raw);
+  const dir = join(homedir(), "FlowArt", "batch-" + raw.batch);
   if (action === "stop") {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "STOP"), "");
     return;
   }
+  const pool = raw.pool === true ? await loadPool() : undefined;
+  if (raw.pool !== undefined && !pool) throw Error("Expected pool: true");
+  const c = validate({ ...raw, ...pool?.accounts[0], pool });
   if (action === "status") {
     const rows = await states(dir, c);
     console.log({
       dir,
       states: rows.map((x) => x.state),
+      ...(pool ? { accounts: rows.map((x) => x.account ?? null) } : {}),
       stop: await exists(join(dir, "STOP")),
       pending: rows.filter((r) => r.state === "download_pending"),
     });
@@ -365,30 +450,46 @@ export async function flow(action, path) {
   }
   if (action === "report") {
     const manifest = await read(join(dir, "manifest.json"));
-    if (manifest.digest !== hash([c.project, c.prompts, c.space, c.profileId]))
-      throw Error("Batch changed");
+    if (manifest.digest !== digest(c)) throw Error("Batch changed");
     console.log(await report(dir, c));
     return;
   }
-  const task =
-    action === "open"
-      ? await createTaskSpace(
-          c.space,
-          c.profileId ? { profileId: c.profileId } : {},
-        )
-      : await useTaskSpace(c.space);
-  const profile = (await listTaskSpaces()).find(
-    (s) => s.name === c.space,
-  )?.profileId;
-  if (c.profileId && profile !== c.profileId)
-    throw Error("Verify profile in ego lite");
+  if (pool && ["run", "recover"].includes(action)) {
+    if (action === "run" && c.approvedCount !== c.prompts.length)
+      throw Error("Check user authorization and approvedCount");
+    const pages = new Map();
+    console.log(
+      await runPage(null, c, {
+        downloadOnly: action === "recover",
+        pageFor: async (a) => {
+          if (!pages.has(a.space))
+            pages.set(a.space, (await connect(a, false)).task.page("p1"));
+          return pages.get(a.space);
+        },
+      }),
+    );
+    return;
+  }
+  if (pool && number === undefined) {
+    if (!["open", "check", "finish"].includes(action))
+      throw Error("Specify account number");
+    for (let i = 1; i <= pool.accounts.length; i++) await flow(action, path, i);
+    return;
+  }
+  if (pool) {
+    if (!Number.isInteger(number) || !pool.accounts[number - 1])
+      throw Error("Invalid account number");
+    Object.assign(c, pool.accounts[number - 1]);
+    console.log({ account: number });
+  }
+  const { task, profile } = await connect(c, action === "open");
   const group = gate(join(homedir(), "FlowArt"), profile);
   if (action === "finish") {
     await task.finish({ keep: [] });
     return;
   }
   const p = task.page("p1");
-  if (action === "open") await p.goto(c.project);
+
   if (action === "unpause") {
     const s = await inspect(p);
     check(s, c);
@@ -400,7 +501,7 @@ export async function flow(action, path) {
   }
   if (action === "open" || action === "check") {
     const s = await inspect(p);
-    if (s.url === c.project && s.limited) await pause(group);
+    if (s.url === c.project && s.limited) await mark(group, s);
     console.log({
       project: s.url === c.project,
       limited: s.limited,

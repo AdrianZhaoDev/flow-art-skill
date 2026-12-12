@@ -1,6 +1,14 @@
 # Flow Art Skill
 
-在电脑上用 AI 操作 Google Flow，按提示词逐张生成图片、下载原图并整理成批次。一个账号就能开始。经常用两三个账号时，可以把它们存进账号池，按需切换或轮流使用。
+用 AI 在 Google Flow 批量生图、下载原图并按批次归档。一个账号就能开始，也可以让多个项目并行出图，或用账号池逐张轮换。
+
+Flow Art 通过 [ego lite 浏览器](https://github.com/citrolabs/ego-lite) 的 ego-browser 技能操作 Google Flow。每个项目可以放在独立的工作空间（Space）里，方便同时查看各组图片的进度。
+
+[浏览器官方仓库 · citrolabs/ego-lite](https://github.com/citrolabs/ego-lite) · [下载 ego lite](https://lite.ego.app/) · [查看多项目并行示例](#parallel)
+
+![ego lite 多账号生图实拍，六个工作空间并排展示 Google Flow 项目和生成结果](docs/images/flow-spaces.png)
+
+*图中打开了 6 个工作空间，其中 5 个标记为「运行中」。按住 Alt 连按 S，可以在 Windows 上快速切换空间。*
 
 **第一次使用**，从第 1 步开始，先用一个账号生成一张图。**已经看到「账号已添加并保存」**，直接从[第 4 步](#step4)开始，不用再添加同一个账号。
 
@@ -375,9 +383,8 @@ FlowArt/
 ```
 
 
-### 四个空间并行
-
-![四个独立工作空间同时处理不同项目](docs/images/flow-spaces.png)
+<a id="parallel"></a>
+### 多项目并行示例：四个空间同时生图
 
 下面的任务共生成 **8 张图**。同一账号可复用登录状态，使用不同项目分开处理。每个项目内部按顺序生成，每批支持 1 至 50 条提示词。
 

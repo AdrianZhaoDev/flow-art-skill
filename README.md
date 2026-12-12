@@ -4,7 +4,7 @@
 
 **第一次使用**，从第 1 步开始，先用一个账号生成一张图。**已经看到「账号已添加并保存」**，直接从[第 4 步](#step4)开始，不用再添加同一个账号。
 
-[1 安装](#step1) · [2 打开面板](#step2) · [3 添加账号](#step3) · [4 选择策略](#step4) · [5 第一张图](#step5) · [6 查看结果](#step6) · [7 批量生成](#step7) · [8 停止与恢复](#step8) · [常见问题](#faq)
+[1 安装 ego lite 和 Flow Art](#step1) · [2 打开面板](#step2) · [3 添加账号](#step3) · [4 选择策略](#step4) · [5 第一张图](#step5) · [6 查看结果](#step6) · [7 批量生成](#step7) · [8 停止与恢复](#step8) · [常见问题](#faq)
 
 | 在哪里操作 | 用来做什么 |
 |---|---|
@@ -13,24 +13,41 @@
 | ego lite 浏览器里的 Google Flow | 登录、验证、查看项目、确认模型和费用 |
 
 <a id="step1"></a>
-## 第 1 步　安装并检查环境
+## 第 1 步　先安装 ego lite 浏览器，再安装 Flow Art Skill
 
 准备一台 Windows 或 macOS 电脑、一个可以使用 [Google Flow](https://flow.google.com/) 的 Google 账号，以及能在本机执行命令、读写文件和加载技能的 AI 助手。以下以 Codex 为例。只在网页里聊天、无法操作电脑的助手不能直接完成安装。
 
-### 推荐方式　复制给 AI 安装
+### 1.1　下载并打开 ego lite 浏览器
 
-打开 AI 助手，新建对话，复制下面整段发送。如果你已经下载了本仓库，可以直接在仓库目录里打开对话。
+Flow Art 通过 ego lite 操作 Google Flow。**先装好浏览器，再让 AI 安装技能。** 已经装好 ego lite 的用户可以直接打开它，从下面的连接检查开始。
+
+1. 打开 **[ego lite 官网下载页](https://lite.ego.app/)**，选择适合自己电脑的 Windows 或 macOS 版本。
+2. 打开下载的安装包，按提示完成安装。启动 ego lite，完成首次设置，保持浏览器打开。
+3. 回到 Codex 等能操作本机的 AI 助手，新建对话，复制下面这段，让助手安装或检查连接浏览器所需的 ego-browser 技能。
 
 ```text
-请帮我在本机安装 Flow Art Skill，并打开账号池面板。只安装和检查，不生成图片。
+请按 https://github.com/citrolabs/ego-lite 中的官方说明，安装或检查本机的 ego-browser 技能。
+ego lite 浏览器官网是 https://lite.ego.app/ 。请先确认浏览器已安装并能启动。
+检查当前 AI 客户端能否加载 skills/ego-browser，缺少时从上面的官方仓库安装。
+运行 ego-browser --version 和 ego-browser skill，再按本机指南执行
+ego-browser nodejs -e "console.log(1+1)"，告诉我实际输出。
+如果检查失败，请先帮我排查。不要导入其他浏览器数据或修改默认浏览器。
+```
 
-1. 检查当前 AI 客户端的用户级技能目录。优先使用当前工作区里的 Flow Art 完整源码。
-   没有本地源码时，从 https://github.com/AdrianZhaoDev/flow-art-skill 获取。
-   若缺少 scripts/panel.mjs、panel.html、onboard.mjs 或 pool.mjs，请说明版本不符。
-2. 检查 ego lite 和 ego-browser 技能。缺少时按 https://github.com/citrolabs/ego-lite
-   仓库里 skills/ego-browser/references/install.md 和对应系统说明安装。
-   不导入我的其他浏览器数据，不修改默认浏览器。
-3. 检查 node --version。管理面板需要 Node.js 22 或更高版本，缺少时指导我安装。
+**看到助手报告版本号，且最后一条命令输出 2**，就可以继续。若提示找不到命令，先彻底退出并重新打开 AI 客户端，再发送上面的检查指令。
+
+### 1.2　复制给 AI 安装 Flow Art Skill
+
+把下面整段发给助手。第一行已包含 [Flow Art 源码仓库](https://github.com/AdrianZhaoDev/flow-art-skill) 地址，无需自己下载或解压。
+
+```text
+请帮我在本机安装 Flow Art Skill（https://github.com/AdrianZhaoDev/flow-art-skill），并打开账号池面板。
+只安装和检查，不生成图片。
+
+1. 确认 ego lite 和 ego-browser 已就绪。若未就绪，先按 https://github.com/citrolabs/ego-lite 的说明处理。
+2. 从 https://github.com/AdrianZhaoDev/flow-art-skill 获取完整源码。
+   检查 scripts 目录是否包含 panel.mjs、panel.html、onboard.mjs 和 pool.mjs。
+3. 检查 node --version。面板需要 Node.js 22 或更高版本，缺少时指导我从 https://nodejs.org/en/download 安装。
 4. 将包含 SKILL.md、scripts、examples、docs 的完整技能放进客户端识别的 flow-art 目录。
    如已有安装，先检查是否为链接，备份本地改动，保留我的图片、任务和账号配置。
 5. 运行 ego-browser skill，按本机指南验证内置运行环境。
@@ -79,6 +96,7 @@ ego-browser nodejs -e "console.log(1+1)"
 <summary>已装过旧版？复制给 AI 更新或修复</summary>
 
 ```text
+请依据 https://github.com/AdrianZhaoDev/flow-art-skill 更新 Flow Art Skill。
 请找出当前实际加载的 flow-art 和 ego-browser 技能目录，检查是否有多份安装或目录链接。
 对比当前工作区的完整新版源码，没有本地源码时再检查 GitHub 仓库。
 先备份本地改动，更新整个技能，保留 FlowArt 数据、批次、图片和浏览器登录状态。

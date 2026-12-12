@@ -1,0 +1,12 @@
+node_modules/
+FlowArt/
+*.zip
+*.part
+*.lock
+*.local.*
+.env*
+*.png
+*.jpg
+*.webp
+
+!docs/images/flow-spaces.png

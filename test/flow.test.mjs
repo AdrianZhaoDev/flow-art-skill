@@ -418,3 +418,69 @@ test("rate limits and uncertain clicks never resubmit elsewhere", async (t) => {
     assert.equal(b.count(), 0);
   }
 });
+test("verified uncharged failure transfers one item and preserves original owner", async (t) => {
+  const a = await setup(t),
+    b = await setup(t),
+    { batch, opts } = poolSetup(a, b);
+  batch.approvedCount = 2;
+  a.p.click = async (sel) => {
+    if (!sel.startsWith("css=")) a.state.draft = "";
+  };
+  assert.equal((await runPage(null, batch, opts)).state, "pending_review");
+  const retry = () => runPage(null, batch, { ...opts, retryItem: 1 });
+  assert.equal((await retry()).state, "pending_review");
+  a.state.failedFree = true;
+  a.state.restricted = true;
+  assert.equal((await retry()).state, "pending_review");
+  a.state.restricted = false;
+  a.state.ids.push("late");
+  assert.equal((await retry()).state, "pending_review");
+  a.state.ids.pop();
+  assert.equal(b.count(), 0);
+  assert.equal((await retry()).state, "retry_saved");
+  assert.equal(b.count(), 1);
+  const row = JSON.parse(
+    await readFile(
+      join(opts.root, "batch-ocean", "001.submitted.json"),
+      "utf8",
+    ),
+  );
+  assert.deepEqual([row.prior.slot, row.slot], [0, 1]);
+  assert.equal((await runPage(null, batch, opts)).state, "complete");
+  assert.equal(b.count(), 2);
+});
+test("failed backup cannot bounce back to original account", async (t) => {
+  const a = await setup(t),
+    b = await setup(t),
+    { batch, opts } = poolSetup(a, b);
+  batch.approvedCount = 2;
+  let clicks = 0;
+  for (const x of [a, b])
+    x.p.click = async (sel) => {
+      if (!sel.startsWith("css=")) {
+        clicks++;
+        x.state.draft = "";
+        x.state.failedFree = true;
+      }
+    };
+  await runPage(null, batch, opts);
+  for (let n = 0; n < 2; n++)
+    assert.equal(
+      (await runPage(null, batch, { ...opts, retryItem: 1 })).state,
+      "pending_review",
+    );
+  assert.equal(clicks, 2);
+});
+test("old failure notice cannot authorize retry of a later item", async (t) => {
+  const a = await setup(t), b = await setup(t);
+  const { batch, opts } = poolSetup(a, b);
+  batch.approvedCount = 2;
+  a.state.failedFree = true;
+  a.p.click = async (selector) => {
+    if (!selector.startsWith("css=")) a.state.draft = "";
+  };
+  await runPage(null, batch, opts);
+  const result = await runPage(null, batch, { ...opts, retryItem: 1 });
+  assert.equal(result.state, "pending_review");
+  assert.equal(b.count(), 0);
+});

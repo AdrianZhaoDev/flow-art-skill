@@ -85,6 +85,19 @@ export function validate(c) {
   return c;
 }
 const editor = '[contenteditable="true"][role="textbox"]';
+// The operator must also match this failure to the current prompt in Flow.
+function canRetryFailure(s, previous) {
+  return (
+    !previous.prior &&
+    !previous.hadFailure &&
+    !s.rate &&
+    !s.blocked &&
+    !s.draft &&
+    !s.restricted &&
+    s.failedFree &&
+    hash(s.ids) === hash(previous.before)
+  );
+}
 export async function inspect(p) {
   return p.evaluate(
     ({ editor, pattern, rate }) => {
@@ -104,7 +117,24 @@ export async function inspect(p) {
       const media = [
         ...document.querySelectorAll("flow-image-tile img[data-media-id]"),
       ];
+      const text = document.body.innerText.replace(
+        boxes[0]?.innerText || "",
+        "",
+      );
+      const failedFree = text
+        .split(/\n\s*\n/)
+        .some((part) =>
+          /(?:生成失败|未能生成|检测到异常活动|检测到了异常活动|unusual activity detected|无法生成|generation failed|failed to generate|couldn.t generate|生成出错)[\s\S]{0,180}(?:未计费|不计费|不会收取费用|不会扣除点数|未扣费|未扣除点数|未收取费用|no credits (?:were )?(?:used|charged)|not charged|weren.t charged)/i.test(
+            part,
+          ),
+        );
+      const restricted =
+        /验证码|安全验证|正在生成|正在处理|生成中|generation in progress|账号受限|异常流量|稍后重试|verify (?:your|that)|captcha|unusual traffic|try again later|account restricted|suspicious activity/i.test(
+          text,
+        );
       return {
+        failedFree,
+        restricted,
         url: location.origin + location.pathname.replace(/\/$/, ""),
         rate: new RegExp(rate, "i").test(
           document.body.innerText.replace(boxes[0]?.innerText || "", ""),
@@ -148,10 +178,21 @@ export async function runPage(
     retryMs = 1000,
     profile = c.profileId,
     pageFor,
+    retryItem,
     intervalMs = (c.minIntervalSeconds ?? 15) * 1000,
   } = {},
 ) {
   validate(c);
+  if (
+    retryItem !== undefined &&
+    (!c.pool ||
+      downloadOnly ||
+      !Number.isInteger(retryItem) ||
+      retryItem < 1 ||
+      retryItem > c.prompts.length ||
+      c.approvedCount !== c.prompts.length)
+  )
+    throw Error("Invalid retry item or approval");
   const dir = join(root, "batch-" + c.batch);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const batch = c,
@@ -164,7 +205,7 @@ export async function runPage(
       locks.push(lock);
     }
     const manifest = join(dir, "manifest.json");
-    if (downloadOnly && !(await exists(manifest)))
+    if ((downloadOnly || retryItem) && !(await exists(manifest)))
       throw Error("No existing batch to recover");
     if (!(await exists(manifest)))
       await once(manifest, {
@@ -186,12 +227,17 @@ export async function runPage(
     }
     const skip = new Set();
     for (let i = 0; i < batch.prompts.length; i++) {
+      if (retryItem && retryItem !== i + 1) continue;
       const prompt = batch.prompts[i],
         c = { ...batch };
       const base = join(dir, String(i + 1).padStart(3, "0"));
       const submitted = base + ".submitted.json",
         generated = base + ".media.json",
         done = base + ".saved.json";
+      if (pool && (await exists(submitted))) {
+        const record = await read(submitted);
+        if (record.prior) skip.add(record.prior.slot);
+      }
       const replay = await exists(done);
       if (replay) {
         const saved = await read(done);
@@ -206,9 +252,23 @@ export async function runPage(
       }
       if (await exists(join(dir, "STOP"))) return result("stopped");
       if (downloadOnly && !(await exists(generated))) continue;
-      let slot;
+      let slot, prior;
       if (pool) {
-        if (await exists(submitted)) slot = (await read(submitted)).slot;
+        if (retryItem) {
+          if (replay || (await exists(generated)) || !(await exists(submitted)))
+            throw Error("Expected unresolved submission");
+          prior = await read(submitted);
+          const owner = pool.accounts[prior.slot];
+          if (!owner || !Number.isInteger(prior.slot))
+            throw Error("Unknown submission owner");
+          const original = await observe(await pageFor({ ...batch, ...owner }));
+          check(original, owner);
+          if (!canRetryFailure(original, prior))
+            return result("pending_review", { item: retryItem });
+          skip.add(prior.slot);
+          slot = await choose(root, pool, skip);
+          if (slot === -1) return result("no_backup", { item: retryItem });
+        } else if (await exists(submitted)) slot = (await read(submitted)).slot;
         else if (await exists(generated))
           throw Error("Missing submission owner");
         else {
@@ -224,7 +284,7 @@ export async function runPage(
       const retryAccount = async () => {
         if (
           !pool ||
-          (await exists(submitted)) ||
+          (!prior && (await exists(submitted))) ||
           (await paused(group))?.reason !== "quota"
         )
           return false;
@@ -243,7 +303,7 @@ export async function runPage(
       if (s.url !== c.project || s.blocked)
         throw Error("Check project and login");
       if (!(await exists(generated))) {
-        if (!(await exists(submitted))) {
+        if (prior || !(await exists(submitted))) {
           const halted = await submit(group, intervalMs, async () => {
             if (await exists(join(dir, "STOP"))) return "stopped";
             check(s, c);
@@ -265,6 +325,8 @@ export async function runPage(
             }
             check(s, c);
             if (s.draft) throw Error("Unsent draft present");
+            if (s.restricted || s.rate || (prior && s.failedFree))
+              return "pending_review";
             await p.click("css=" + editor);
             await p.keyboard.insertText(prompt.trim());
             const ready = await observe(p);
@@ -281,7 +343,30 @@ export async function runPage(
             )
               throw Error("Prompt or gallery changed");
             // A crash after this marker must never cause an automatic second click.
-            await once(submitted, { before: s.ids, slot });
+            if (prior) {
+              const owner = pool.accounts[prior.slot];
+              const original = await observe(
+                await pageFor({ ...batch, ...owner }),
+              );
+              check(original, owner);
+              if (
+                !canRetryFailure(original, prior) ||
+                ready.restricted ||
+                ready.failedFree ||
+                ready.rate
+              )
+                return "pending_review";
+              if (await exists(join(dir, "STOP"))) return "stopped";
+              await atomic(
+                submitted,
+                JSON.stringify({ before: s.ids, slot, prior }),
+              );
+            } else
+              await once(submitted, {
+                before: s.ids,
+                slot,
+                hadFailure: s.failedFree || undefined,
+              });
             await p.click('loc=role:button[name="' + ready.submit + '"]');
           });
           if (halted === "quota_paused" && (await retryAccount())) {
@@ -291,11 +376,15 @@ export async function runPage(
           if (!halted && pool) await advance(root, pool, slot);
           if (halted) return result(halted, { item: i + 1 });
         }
-        const { before } = await read(submitted);
+        const { before, hadFailure } = await read(submitted);
         {
           await p.waitForFunction(
-            ({ previous, pattern }) =>
+            ({ previous, pattern, oldFailure }) =>
               new RegExp(pattern, "i").test(document.body.innerText) ||
+              (!oldFailure &&
+                /异常活动|unusual activity|本次生成不计费|本次未计费/i.test(
+                  document.body.innerText,
+                )) ||
               [
                 ...document.querySelectorAll(
                   "flow-image-tile img[data-media-id]",
@@ -309,7 +398,11 @@ export async function runPage(
               [...document.querySelectorAll("[role=dialog]")].some(
                 (e) => e.getClientRects().length,
               ),
-            { previous: before, pattern: limitPattern.source },
+            {
+              previous: before,
+              pattern: limitPattern.source,
+              oldFailure: !!hadFailure,
+            },
             { timeout, polling: 1000 },
           );
           const next = await observe(p);
@@ -395,11 +488,13 @@ export async function runPage(
       console.log("Saved", info.file);
     }
     return result(
-      pending.length
-        ? "partial"
-        : downloadOnly
-          ? "download_pass_complete"
-          : "complete",
+      retryItem && !pending.length
+        ? "retry_saved"
+        : pending.length
+          ? "partial"
+          : downloadOnly
+            ? "download_pass_complete"
+            : "complete",
     );
   } finally {
     await Promise.all(locks.map((lock) => unlink(lock)));
@@ -454,13 +549,16 @@ export async function flow(action, path, number) {
     console.log(await report(dir, c));
     return;
   }
-  if (pool && ["run", "recover"].includes(action)) {
-    if (action === "run" && c.approvedCount !== c.prompts.length)
+  if (pool && ["run", "recover", "retryFailed"].includes(action)) {
+    if (action === "retryFailed" && !Number.isInteger(number))
+      throw Error("Specify failed item number");
+    if (action !== "recover" && c.approvedCount !== c.prompts.length)
       throw Error("Check user authorization and approvedCount");
     const pages = new Map();
     console.log(
       await runPage(null, c, {
         downloadOnly: action === "recover",
+        retryItem: action === "retryFailed" ? number : undefined,
         pageFor: async (a) => {
           if (!pages.has(a.space))
             pages.set(a.space, (await connect(a, false)).task.page("p1"));
@@ -505,6 +603,8 @@ export async function flow(action, path, number) {
     console.log({
       project: s.url === c.project,
       limited: s.limited,
+      failedFree: s.failedFree,
+      restricted: s.restricted,
       paused: !!(await paused(group)),
       editor: s.editor,
       model: s.model,

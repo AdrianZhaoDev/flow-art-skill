@@ -1,11 +1,33 @@
 ---
 name: flow-art
-description: Generate and download batches of images in Google Flow via ego lite and ego-browser. Use for Flow project selection, parallel Spaces on request, batch status, stop and download recovery. Requires the ego-browser skill on Windows or macOS.
+description: Generate and download batches of images in Google Flow via ego lite and ego-browser. Use for saved account pools, failover, balanced scheduling, verified failure recovery, Flow project selection, parallel Spaces on request, batch status, stop and download recovery. Requires the ego-browser skill on Windows or macOS.
 ---
 
 # Flow 批量生图
 
 先读本机 ego-browser 技能并运行 `ego-browser skill`。按其版本对应的说明操作。找不到命令时走官方安装流程。使用 ego lite 内置的 JavaScript 环境，禁止把登录凭据、账号资料或浏览器数据写入任务清单。
+
+## 先决定用哪个账号（每次任务都执行）
+
+1. 先区分新任务和续跑。续跑先查原清单、status 和原项目，沿用原绑定。禁止把已有单号批次直接改成池批次。用户指定账号、项目、禁止换号或只做检查时，以这些要求为准。
+2. 新任务先检查用户主目录 FlowArt/accounts.json 是否存在且有效。用户已配置并允许使用账号池，且本次没有限定单号时，默认使用账号池和面板策略，不必每次追问用哪个账号。用 examples/pool-batch.json，设置 pool 为 true；不要套用单账号清单。无需重开面板、重新登录或另建项目。账号池损坏时说明具体问题，不默默改用默认账号。
+3. 对池中项目执行 open、check，记录账号序号、项目、登录状态、模型、比例、x1、费用和暂停原因。只在原授权范围内操作。不能把所有账号的生成张数分别设成整批总数。单号且无池时才走下面的单号准备步骤 2、3。
+4. 默认保持 Google Flow。一个账号失败时先按下一节排查，不直接问用户“内置生图还是自己处理”。除非用户明确选择，禁止自动改工具、改模型、升级或付费。
+
+## 某个账号失败时（先检查，再决定是否换号）
+
+先执行 status，回到对应的原项目，查看当前 snapshot、失败卡片、图库新增媒体和本地文件。记录是哪一条、哪个账号、是否点击、是否有图、是否计费、是否要求验证。不要仅凭聊天摘要、旧错误卡片或“未计费”三个字判断本次失败。
+
+| 情况 | 下一步 |
+|---|---|
+| 未点击，已确认额度用尽 | 池模式直接让 run 跳过该账号，按面板顺序尝试下一个已核实的账号。不需要重新询问用户，不在原号反复提交。 |
+| 已产生媒体或图片在项目中 | 留在原项目，优先 recover。下载失败不能作为换号重发的理由。 |
+| 已点击，当前项明确失败且明确未计费 | 同时确认没有新媒体、无处理中任务、无验证或安全限制，且其他账号已获授权并核对费用。用下方 retryFailed 在另一账号仅补试一次，成功后继续剩余项。保留首次提交记录。 |
+| “异常活动”或 unusual activity | 先区分单条生成失败与账号安全限制。核对这一条的实际错误信息。若有验证、异常流量拦截、账号限制或要求稍后重试，停止提交并说明要处理的具体提示，不能靠轮换绕过。仅有未计费提示不足以重试。 |
+| 临时限流、验证码、用户接管 | 不自动换号重发，按提示等待或 handoff。仍可整理本地进度。 |
+| 超时、结果不明、计费不明或新增多张 | 不重发。先核对原项目和下载记录，保留 check_before_retry。只问尚未解决的问题。 |
+
+例如首张“冶炼炉”报错，先查第 1 项的状态和原项目，核对是否最新失败卡片。符合补试条件就直接在已授权池内处理，向用户报告“第 1 张已由账号 2 补试，后续仍使用 Flow”。该表述只在实际执行后使用。若无法继续，报告已保存数、待核查项、检查过的备用账号以及具体阻塞原因，不要声称已试过未实际使用的账号。
 
 ## 准备
 
@@ -27,6 +49,7 @@ ego-browser nodejs -e "const m=await import('file:///C:/Skills/flow-art/scripts/
 - open 创建 Space，进入已有项目。若已使用同名 Space 选好项目，跳过 open。
 - check 检查项目、设置和草稿。等待页面载入后再检查。要求 project、editor 为 true，blocked、draft 为 false，Nano Banana 为 x1。按实际页面选择比例、模型和数量，不更改用户没有授权的付费选项。
 - run 顺序生成并下载，给进程足够时间。每张图最多等 180 秒出现。只在明确授权时调用。
+- retryFailed 只用于上表已核实的池内失败项。调用 flow("retryFailed", path, 1)，第三个参数是从 1 开始的提示词序号，不是账号序号。只处理指定项；补试成功后用原清单 run 继续。拒绝补试时保留记录，不用新批次绕过。
 - recover 只补下载。必须使用原清单、原项目和原 Space 名称。只处理已有媒体记录的项，跳过未提交或提交状态不确定的项，不要求新的生成授权。若原 Space 已关闭，可用 open 打开同名新空间并进入原项目，先 check 验证；若用户仍控制原空间则等待交回。
 - report 仅按已有记录重建 summary.json、overview.svg 和分类副本，不操作网页。清单中可用 category 指定分类名，格式与 batch 相同。默认按批次分类。对旧版记录，保留与预览同目录的原图。
 - status 查询本地进度。
@@ -41,7 +64,7 @@ ego-browser nodejs -e "const m=await import('file:///C:/Skills/flow-art/scripts/
 
 默认 failover 从首选账号开始，尚未提交的项遇到额度暂停会顺序切换。balanced 每次提交轮换，跨批次延续。策略在下次 run 生效。status 的 accounts 按项显示账号序号。保留账号顺序、Profile、Space 和项目以便恢复。recover 自动按原账号补下载。临时限流、验证、结果不明时停止，不自动重发。确认恢复后用 flow("unpause", path, 2) 逐个解除暂停。未选择账号池时沿用单账号清单，不自动换号。
 
-同一 Profile 的新提交默认间隔 15 秒，minIntervalSeconds 可设置为 1–120 的整数。check 返回 limited（页面提示）和 paused（本地暂停）。遇到 quota_paused 停止该 Profile 的新提交，按 status 核对，必要时仅用 recover。限额提示可能表示每日额度耗尽或临时限流，不能仅凭提示判断原因。页面恢复、用户确认后才能用 unpause 解除该 Profile 的本地暂停；此操作不会恢复账号额度，也不触发生图。对已经点击过的失败项，先核对项目，未经明确确认不要重发。若显示验证或用户接管，停止自动操作。
+同一 Profile 的新提交默认间隔 15 秒，minIntervalSeconds 可设置为 1–120 的整数。check 返回 limited（页面提示）和 paused（本地暂停）。遇到 quota_paused 停止该 Profile 的新提交，按 status 核对，必要时仅用 recover。限额提示可能表示每日额度耗尽或临时限流，不能仅凭提示判断原因。页面恢复、用户确认后才能用 unpause 解除该 Profile 的本地暂停；此操作不会恢复账号额度，也不触发生图。已点击项只有满足上述全部条件才可执行一次 retryFailed。若显示验证或用户接管，停止自动操作。
 
 ## 下载规则
 
@@ -53,6 +76,6 @@ ego-browser nodejs -e "const m=await import('file:///C:/Skills/flow-art/scripts/
 
 ## 恢复
 
-在同一 Space、同一项目使用原清单。若已提交但结果不确定，先核对页面和下载目录。确认没有其他新增图片后才恢复 run，脚本不会重发带提交记录的项。下载菜单不匹配时用 snapshot 检查真实控件，先用 page.waitForEvent("download") 再点击，在本轮结束前 saveAs。不要清除提交记录。若项目锁残留，先确认所有关联进程已结束。用户接管、验证、限额或结果归属不清时停止。
+在同一 Space、同一项目使用原清单。若已提交但结果不确定，先核对页面和下载目录。确认没有其他新增图片后才恢复 run，普通 run 不会重发带提交记录的项。下载菜单不匹配时用 snapshot 检查真实控件，先用 page.waitForEvent("download") 再点击，在本轮结束前 saveAs。不要清除提交记录。若项目锁残留，先确认所有关联进程已结束。用户接管、验证、临时限流或结果归属不清时停止。明确额度耗尽按上表处理。
 
 报告已保存的文件路径、未完成项和需要人工核实的问题。不要把生成成功和下载成功混为一谈。

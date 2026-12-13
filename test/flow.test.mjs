@@ -472,7 +472,8 @@ test("failed backup cannot bounce back to original account", async (t) => {
   assert.equal(clicks, 2);
 });
 test("old failure notice cannot authorize retry of a later item", async (t) => {
-  const a = await setup(t), b = await setup(t);
+  const a = await setup(t),
+    b = await setup(t);
   const { batch, opts } = poolSetup(a, b);
   batch.approvedCount = 2;
   a.state.failedFree = true;
@@ -483,4 +484,55 @@ test("old failure notice cannot authorize retry of a later item", async (t) => {
   const result = await runPage(null, batch, { ...opts, retryItem: 1 });
   assert.equal(result.state, "pending_review");
   assert.equal(b.count(), 0);
+});
+async function noticeState(message) {
+  const { inspect } = await import("../scripts/flow.mjs");
+  const { runInNewContext } = await import("node:vm");
+  return inspect({
+    evaluate: (fn, args) =>
+      runInNewContext("(" + fn.toString() + ")(args)", {
+        args,
+        location: new URL(c.project),
+        document: { body: { innerText: message }, querySelectorAll: () => [] },
+      }),
+  });
+}
+test("quota notice with generic wait wording permits verified pool retry only", async (t) => {
+  const notice = await noticeState("用量已达限额、稍后重试，未计费");
+  assert.equal(notice.failedFree, true);
+  assert.equal(notice.limited, true);
+  assert.equal(notice.restricted, false);
+  const a = await setup(t),
+    b = await setup(t),
+    { batch, opts } = poolSetup(a, b);
+  batch.approvedCount = 2;
+  a.p.click = async (sel) => {
+    if (!sel.startsWith("css="))
+      Object.assign(a.state, {
+        draft: "",
+        limited: notice.limited,
+        failedFree: notice.failedFree,
+        restricted: notice.restricted,
+      });
+  };
+  assert.equal((await runPage(null, batch, opts)).state, "quota_paused");
+  assert.equal(
+    (await runPage(null, batch, { ...opts, retryItem: 1 })).state,
+    "retry_saved",
+  );
+  assert.equal(b.count(), 1);
+});
+test("independent restrictions and missing charge evidence still block retry", async () => {
+  const q = "您已达到用量限额。请稍后重试。本次生成不计费。";
+  assert.equal((await noticeState(q)).restricted, false);
+  for (const text of [
+    "稍后重试",
+    q + " 安全验证",
+    q + " 异常活动",
+    q + " 请稍后重试",
+  ]) {
+    assert.equal((await noticeState(text)).restricted, true);
+  }
+  assert.equal((await noticeState(q + " 请求过于频繁")).rate, true);
+  assert.equal((await noticeState("用量已达限额、稍后重试")).failedFree, false);
 });

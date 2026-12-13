@@ -7,8 +7,15 @@ import { atomic, json } from "./report.mjs";
 
 export const ratePattern =
   /请求过于频繁|生成过于频繁|too many requests|rate limit exceeded|try again in a few|操作频繁/i;
-export const limitPattern =
-  /额度已用完|配额已耗尽|out of (?:AI )?credits|insufficient (?:AI )?credits|已达到(?:了)?(?:用量|使用|每日|今天的|图片生成|生成次数|配额)(?:限制|限额|上限)?|已用完.{0,12}(?:额度|限额|次数)|请求过于频繁|生成过于频繁|too many requests|(?:reached|hit|exceeded).{0,45}(?:usage limit|daily limit|generation limit|quota)|rate limit exceeded|quota exhausted/i;
+export const usagePattern =
+  /(?:用量|配额|生成次数)已达(?:到)?(?:了)?(?:每日)?(?:限额|上限|限制)|已达(?:到)?(?:了)?(?:每日)?(?:用量|配额|生成次数)(?:限额|上限|限制)|(?:reached|hit|exceeded).{0,35}(?:usage limit|daily limit|generation limit|quota)|quota exhausted/i;
+export const limitPattern = new RegExp(
+  usagePattern.source +
+    "|" +
+    /额度已用完|配额已耗尽|out of (?:AI )?credits|insufficient (?:AI )?credits|已达到(?:了)?(?:用量|使用|每日|今天的|图片生成|生成次数|配额)(?:限制|限额|上限)?|已用完.{0,12}(?:额度|限额|次数)|请求过于频繁|生成过于频繁|too many requests|(?:reached|hit|exceeded).{0,45}(?:usage limit|daily limit|generation limit|quota)|rate limit exceeded/i
+      .source,
+  "i",
+);
 
 export function gate(root, profile) {
   const group = createHash("sha256")

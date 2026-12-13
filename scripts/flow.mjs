@@ -1,5 +1,5 @@
 import { loadPool, validatePool, identity, choose, advance } from "./pool.mjs";
-import { ratePattern } from "./quota.mjs";
+import { ratePattern, usagePattern } from "./quota.mjs";
 const digest = (c) =>
   hash(
     c.pool
@@ -7,7 +7,10 @@ const digest = (c) =>
       : [c.project, c.prompts, c.space, c.profileId],
   );
 const mark = (group, s) =>
-  pause(group, s.rate ? "rate" : s.blocked ? "review" : "quota");
+  pause(
+    group,
+    s.rate ? "rate" : s.blocked || s.restricted ? "review" : "quota",
+  );
 import {
   limitPattern,
   gate,
@@ -100,7 +103,7 @@ function canRetryFailure(s, previous) {
 }
 export async function inspect(p) {
   return p.evaluate(
-    ({ editor, pattern, rate }) => {
+    ({ editor, pattern, rate, usage }) => {
       const visible = (e) =>
         e.getClientRects().length &&
         getComputedStyle(e).visibility !== "hidden";
@@ -121,15 +124,43 @@ export async function inspect(p) {
         boxes[0]?.innerText || "",
         "",
       );
-      const failedFree = text
-        .split(/\n\s*\n/)
-        .some((part) =>
-          /(?:生成失败|未能生成|检测到异常活动|检测到了异常活动|unusual activity detected|无法生成|generation failed|failed to generate|couldn.t generate|生成出错)[\s\S]{0,180}(?:未计费|不计费|不会收取费用|不会扣除点数|未扣费|未扣除点数|未收取费用|no credits (?:were )?(?:used|charged)|not charged|weren.t charged)/i.test(
-            part,
-          ),
+      // Only a quota notice can qualify its own generic "try later" wording.
+      const quota = new RegExp(usage, "i");
+      const notices = text.split(/\n\s*\n/);
+      const quotaFree = notices.some((part) => {
+        const match = quota.exec(part);
+        return (
+          match &&
+          /未计费|不计费|未扣费|未扣除点数|未收取费用|not charged|weren.t charged|no credits were charged/i.test(
+            part.slice(match.index, match.index + 180),
+          )
         );
+      });
+      const retryLater = notices.some((part) =>
+        /稍后重试|try again later/i.test(
+          part.replace(
+            new RegExp(
+              "(?:" +
+                usage +
+                ")[，。、,.!！：:\\s]*(?:请|please\\s+)?(?:稍后重试|try again later)",
+              "gi",
+            ),
+            "",
+          ),
+        ),
+      );
+      const failedFree =
+        quotaFree ||
+        text
+          .split(/\n\s*\n/)
+          .some((part) =>
+            /(?:生成失败|未能生成|检测到异常活动|检测到了异常活动|unusual activity detected|无法生成|generation failed|failed to generate|couldn.t generate|生成出错)[\s\S]{0,180}(?:未计费|不计费|不会收取费用|不会扣除点数|未扣费|未扣除点数|未收取费用|no credits (?:were )?(?:used|charged)|not charged|weren.t charged)/i.test(
+              part,
+            ),
+          );
       const restricted =
-        /验证码|安全验证|正在生成|正在处理|生成中|generation in progress|账号受限|异常流量|稍后重试|verify (?:your|that)|captcha|unusual traffic|try again later|account restricted|suspicious activity/i.test(
+        retryLater ||
+        /验证码|安全验证|正在生成|正在处理|生成中|generation in progress|账号受限|异常流量|异常活动|unusual activity|verify (?:your|that)|captcha|unusual traffic|account restricted|suspicious activity/i.test(
           text,
         );
       return {
@@ -157,7 +188,12 @@ export async function inspect(p) {
           .map((i) => i.dataset.mediaId),
       };
     },
-    { editor, rate: ratePattern.source, pattern: limitPattern.source },
+    {
+      editor,
+      usage: usagePattern.source,
+      rate: ratePattern.source,
+      pattern: limitPattern.source,
+    },
   );
 }
 function check(s, c) {

@@ -153,6 +153,14 @@
     [hidden] {
       display: none !important;
     }
+    #usage { margin: 18px 0; overflow-x: auto; background: white; border-radius: 16px; padding: 18px; }
+    table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    th, td { padding: 10px 8px; text-align: right; border-bottom: 1px solid #edf1ef; }
+    th:first-child, td:first-child { text-align: left; }
+    tfoot { font-weight: bold; background: #edf7f2; }
+    #usage p, #usageStatus { font-size: 13px; margin: 8px 0; }
+    #usage select { padding: 6px; }
+    #usage a { color: #196950; }
   </style>
   <main>
     <header>
@@ -166,6 +174,17 @@
       点击添加账号，在弹出的 ego lite 窗口登录
       Google，再回来确认。每个账号只需设置一次。
     </p>
+    <div id="usage">
+      <header><strong>今日用量 · 绑定项目</strong><button id="scan">刷新全部用量</button></header>
+      <div id="usageStatus" role="status"></div>
+      <table>
+        <thead><tr><th>账号</th><th>会员等级</th><th>今日图片</th><th>今日视频</th><th>剩余积分</th><th>每日免费图片上限</th></tr></thead>
+        <tbody></tbody><tfoot></tfoot>
+      </table>
+      <p>免费额度按模型查看　<select id="model" aria-label="图片模型"><option>Nano Banana 3 · 1K</option><option>Nano Banana 3 · 2K</option><option>Nano Banana 2.1 / 2 Lite · 共享</option><option>Nano Banana Pro · 12 月 22 日下线</option></select></p>
+      <p>今日按项目图库「今天」的成品估算，按文件后缀排除上传素材，不含已删除及其他项目；多图按张计。— 表示未读取。积分取自 Flow 账号菜单。</p>
+      <p>生图不扣积分。各模型从首次生成起 24 小时重置，非零点重置。<a href="https://support.google.com/flow/answer/16729550?hl=en" target="_blank" rel="noreferrer">Google 官方额度表</a> · 修改会员后点击下方「保存修改」。</p>
+    </div>
     <button type="button" class="primary" id="add">＋ 添加账号</button>
     <div id="wizard" hidden role="status">
       <strong id="step"></strong>
@@ -188,7 +207,7 @@
       </header>
     </form>
     <footer>
-      暂停状态来自本机记录，剩余额度未知。保存后下次运行生效。均衡模式优先延续上次轮次。<br />批次未完成时请保留原账号、顺序和项目，以便补下载。请勿填写密码或
+      暂停状态来自本机记录。保存后下次运行生效。均衡模式优先延续上次轮次。<br />批次未完成时请保留原账号、顺序和项目，以便补下载。请勿填写密码或
       Cookie。
     </footer>
   </main>
@@ -197,6 +216,76 @@
       section = $("section"),
       pref = $("#preferred"),
       out = $("output");
+    const limits = { Free: [20,0,400,0], Plus: [150,75,1000,0], Pro: [150,75,1000,0], Ultra: [600,300,1000,500] };
+    const model = $("#model");
+    if (new Date() >= new Date(2026,11,22)) model.remove(3);
+    let readings = new Map(), measured = 0, savedAccounts = [];
+    const key = a => JSON.stringify([a.profileId,a.project]);
+    function totals() {
+      const rows = Array.from($("tbody").rows);
+      const sum = [0,0,0,0], known = [0,0,0,0];
+      rows.forEach(row => {
+        const quota = limits[row.querySelector("select").value][model.selectedIndex];
+        row.cells[5].textContent = quota.toLocaleString();
+        [...row.values,quota].forEach((v,i) => {
+          if (v != null) { sum[i] += v; known[i]++; }
+        });
+      });
+      const foot = $("tfoot");
+      foot.replaceChildren();
+      const row = foot.insertRow();
+      row.insertCell().textContent = "合计 · " + rows.length + " 个账号";
+      row.cells[0].colSpan = 2;
+      sum.forEach((v,i) => row.insertCell().textContent = !known[i] ? "—" :
+        v.toLocaleString() + (known[i] < rows.length ? "（部分）" : ""));
+    }
+    function renderUsage() {
+      const body = $("tbody"), errors = [];
+      body.replaceChildren();
+      if (measured && new Date(measured).toDateString() !== new Date().toDateString()) {
+        readings.clear();
+        measured = 0;
+      }
+      Array.from(section.children).forEach((el,i) => {
+        const row = body.insertRow(), name = "账号 " + (i+1);
+        row.insertCell().textContent = name;
+        const select = document.createElement("select");
+        select.setAttribute("aria-label", name + "会员等级");
+        for (const plan of Object.keys(limits)) select.add(new Option(plan === "Free" ? "免费" : "Google AI " + plan, plan));
+        select.value = el.dataset.plan;
+        select.onchange = () => { el.dataset.plan = select.value; totals(); };
+        row.insertCell().append(select);
+        const data = readings.get(el.dataset.binding) || {};
+        if (data.error) errors.push(name + "：" + data.error);
+        row.values = [data.images,data.videos,data.credits];
+        for (const v of row.values) row.insertCell().textContent = v?.toLocaleString() ?? "—";
+        row.insertCell();
+      });
+      totals();
+      $("#usageStatus").textContent = [measured ? "读取于 " + new Date(measured).toLocaleString() : "点击刷新，读取已打开的 Flow 项目", ...errors].join(" · ");
+    }
+    model.onchange = totals;
+    $("#scan").onclick = async () => {
+      const status = $("#usageStatus");
+      if (!savedAccounts.length || dirty) {
+        status.textContent = "请先保存账号设置";
+        return;
+      }
+      $("#scan").disabled = true;
+      status.textContent = "正在逐个读取 Flow 图库与积分…";
+      try {
+        const r = await fetch("setup", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"usage"})});
+        if (!r.ok) throw Error(await r.text());
+        const {rows,time} = await r.json();
+        readings = new Map(savedAccounts.map((a,i) => [key(a),rows[i]]));
+        measured = time;
+        renderUsage();
+      } catch(e) { status.textContent = e.message; }
+      finally { $("#scan").disabled = false; }
+    };
+    setInterval(() => {
+      if (measured && new Date(measured).toDateString() !== new Date().toDateString()) renderUsage();
+    },60000);
     function options(index) {
       pref.replaceChildren(
         ...Array.from(
@@ -213,9 +302,11 @@
             (el.dataset.label ? " · " + el.dataset.label : "")),
       );
     }
-    function add(a = {}, flag, next = false, label = "") {
+    function add(a = {}, flag, next = false, label = "", plan = "Pro") {
       const el = document.createElement("article");
       el.dataset.label = label;
+      el.dataset.plan = plan;
+      el.dataset.binding = key(a);
       el.innerHTML =
         '<div class="line"><strong></strong><span></span><button type="button">移除</button></div><details><summary>高级设置</summary><div class="fields"><label>Profile ID<input required name="profileId" placeholder="浏览器配置 ID"></label><label>Space 名称<input required name="space" placeholder="art-01"></label><label>Flow 项目地址<input required type="url" name="project" placeholder="https://flow.google.com/project/…"></label></div></details>';
       el.querySelector("details").open = !a.profileId;
@@ -241,6 +332,7 @@
           n = +pref.value;
         el.remove();
         options(i === n ? 0 : n - Number(i < n));
+        renderUsage();
         dirty = true;
         out.value = "尚未保存";
       };
@@ -265,6 +357,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   accounts,
+                  plans: Object.fromEntries(accounts.map((a,i) => [a.profileId,section.children[i].dataset.plan])),
                   mode: $("#mode").value,
                   preferred: +pref.value,
                 }),
@@ -275,8 +368,10 @@
         const { data, flags, next, waiting } = await r.json();
         section.replaceChildren();
         (data?.accounts || []).forEach((a, i) =>
-          add(a, flags[i], next === i, data.labels?.[a.profileId]),
+          add(a, flags[i], next === i, data.labels?.[a.profileId],data.plans?.[a.profileId]),
         );
+        savedAccounts = data?.accounts || [];
+        renderUsage();
         $("#mode").value = data?.mode || "failover";
         options(data?.preferred || 0);
         dirty = false;
@@ -381,6 +476,7 @@
     $("#add").onclick = () => setup("start");
     $("#manual").onclick = () => {
       add();
+      renderUsage();
       dirty = true;
       out.value = "尚未保存";
     };
@@ -389,7 +485,8 @@
       e.preventDefault();
       sync(true);
     };
-    $("main").oninput = () => {
+    $("main").oninput = (event) => {
+      if (event.target === model) return;
       dirty = true;
       out.value = "尚未保存";
     };

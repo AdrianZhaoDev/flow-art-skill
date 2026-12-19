@@ -1,5 +1,9 @@
 // Runs inside ego-browser. Return only the selected configuration and project.
 export async function onboard(action, account, api = globalThis) {
+  if (action === "usage") {
+    const { usage } = await import("./usage.mjs");
+    return usage(account, api);
+  }
   if (action === "profiles") {
     const raw = await api.profiles();
     return (Array.isArray(raw) ? raw : raw.profiles)

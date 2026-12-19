@@ -45,6 +45,18 @@ async function setup(body) {
     mode: "failover",
     preferred: 0,
   };
+  if (body.action === "usage") {
+    const { accounts } = validatePool(data);
+    const rows = [];
+    for (const account of accounts) {
+      try {
+        rows.push(await browser("usage", account));
+      } catch {
+        rows.push({ error: "无法连接 ego lite" });
+      }
+    }
+    return { rows, time: Date.now() };
+  }
   if (body.action === "cancel") {
     pending = null;
     return {};
@@ -129,7 +141,12 @@ const server = createServer(async (req, res) => {
           res.setHeader("Content-Type", "application/json");
           return res.end(JSON.stringify(await setup(JSON.parse(body))));
         }
-        const { mode, preferred, accounts } = validatePool(JSON.parse(body));
+        const { mode, preferred, accounts, plans = {} } = validatePool(JSON.parse(body));
+        const selected = Object.fromEntries(accounts.map(({ profileId }) => {
+          const plan = Object.hasOwn(plans, profileId) ? plans[profileId] : "Pro";
+          if (!["Free", "Plus", "Pro", "Ultra"].includes(plan)) throw Error("会员等级无效");
+          return [profileId, plan];
+        }));
         await atomic(
           configFile,
           JSON.stringify(
@@ -138,6 +155,7 @@ const server = createServer(async (req, res) => {
               preferred,
               accounts,
               labels: keepLabels(await json(configFile), accounts),
+              plans: selected,
             },
             null,
             2,
